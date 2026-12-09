@@ -1,0 +1,33 @@
+Moonrack
+Copyright 2026 Sadik Hasan
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Sound effects (app/src/main/res/raw/ball.ogg, cue.ogg, cushion.ogg, pocket.ogg) are from
+pooltool, https://github.com/ekiefl/pooltool, licensed under the Apache License, Version 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). The files are used unmodified.
+
+A copy of that licence is in licenses/Apache-2.0.txt.
+
+Audience sounds (app/src/main/res/raw/crowd_*.ogg) are trimmed, level-matched excerpts of
+recordings from Wikimedia Commons (https://commons.wikimedia.org) and Freesound
+(https://freesound.org). Each is in the public domain, released under CC0, or licensed under
+Creative Commons Attribution, as marked:
+  crowd_clap.ogg      from "Applause ii.ogg" (public domain)
+  crowd_applause.ogg  from "Applause i.ogg" (public domain)
+  crowd_sigh.ogg      seconds 3.5-5.6 of "Football Crowd - 3 Near miss 2 - Southampton Vs Hull at
+                      Saint Mary's Stadium" by Quistard, https://freesound.org/s/237675/
+                      (CC BY 3.0, https://creativecommons.org/licenses/by/3.0/: trimmed and levelled)
+  crowd_intro.ogg, crowd_room.ogg, crowd_room2.ogg
+                      the whole of, and two loops cut and levelled from the quiet end of,
+                      "audience becomes quiet 130525_14" by klankbeeld,
+                      https://freesound.org/s/189798/
+                      (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/: trimmed, levelled,
+                      compressed and looped)
+  crowd_room3.ogg     a loop made from "Atmos Museum quiet MET NYC" by v_hazard,
+                      https://freesound.org/s/441964/ (CC0)
+
+The racking sound is assembled at run time from ball.ogg.
+
+The computer players are fictional. Where a name resembles that of a real person it is parody;
+no real player is involved with or endorses this game.

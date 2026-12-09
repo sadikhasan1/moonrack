@@ -1,0 +1,599 @@
+package dev.rackrun.pool.core
+
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+private const val R = Table.R
+private const val D2 = 4f * R * R
+
+object Phys {
+    const val TICK = 1f / 240f
+    const val G = 9.81f
+    const val MU_SLIDE = 0.2f
+    const val MU_ROLL = 0.022f
+    const val SPIN_DECEL = 0.4f
+    const val E_BALL = 0.95f
+    const val MU_CUSHION = 0.14f
+
+    /** Friction between two balls: gives throw and passes sidespin from one ball to the next. */
+    const val MU_BALL = 0.06f
+    const val MAX_MOVE = 0.25f * R
+    /** Cue elevation (radians) from which a firm hit makes the cue ball jump, and how much of the downward blow comes back as lift. */
+    const val JUMP_ELEV = 0.38f
+    const val JUMP_GAIN = 0.3f
+    const val JUMP_MIN = 0.45f
+    /** A ball this far off the cloth clears another ball or a cushion. */
+    const val CLEAR_BALL = 1.3f * R
+}
+
+class Ball(val id: Int) {
+    var x = 0f
+    var y = 0f
+    var vx = 0f
+    var vy = 0f
+
+    /** Surface speed from roll spin: the ball rolls without sliding when (wx, wy) == (vx, vy). */
+    var wx = 0f
+    var wy = 0f
+
+    /** Sidespin as surface speed (R * omega_z). */
+    var s = 0f
+    var potted = false
+    var pocket = -1
+    var potTime = 0f
+
+    /** Height of the ball above the cloth and its vertical speed, for a jump shot. */
+    var z = 0f
+    var vz = 0f
+
+    /** Cushion contacts during the current shot, and where the last one was. */
+    var railHits = 0
+
+    /** Touches on a pocket jaw during the current shot. */
+    var jawHits = 0
+    var railX = 0f
+    var railY = 0f
+
+    /** Orientation matrix, row-major, for drawing only. */
+    val m = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+    var dirty = true
+    private var rotations = 0
+
+    val active: Boolean get() = vx != 0f || vy != 0f || wx != 0f || wy != 0f || z > 0f || vz != 0f
+
+    fun set(o: Ball) {
+        x = o.x; y = o.y; vx = o.vx; vy = o.vy; wx = o.wx; wy = o.wy; s = o.s
+        potted = o.potted; pocket = o.pocket; potTime = o.potTime; z = o.z; vz = o.vz
+    }
+
+    fun stop() {
+        vx = 0f; vy = 0f; wx = 0f; wy = 0f; s = 0f
+    }
+
+    /** Rotates the orientation by the rotation vector (ax, ay, az), whose length is the angle. */
+    fun rotate(ax: Float, ay: Float, az: Float) {
+        val ang = sqrt(ax * ax + ay * ay + az * az)
+        if (ang < 1e-7f) return
+        val kx = ax / ang
+        val ky = ay / ang
+        val kz = az / ang
+        val c = cos(ang)
+        val sn = sin(ang)
+        val t = 1f - c
+        val r00 = c + kx * kx * t
+        val r01 = kx * ky * t - kz * sn
+        val r02 = kx * kz * t + ky * sn
+        val r10 = ky * kx * t + kz * sn
+        val r11 = c + ky * ky * t
+        val r12 = ky * kz * t - kx * sn
+        val r20 = kz * kx * t - ky * sn
+        val r21 = kz * ky * t + kx * sn
+        val r22 = c + kz * kz * t
+        for (col in 0..2) {
+            val a = m[col]
+            val b = m[3 + col]
+            val d = m[6 + col]
+            m[col] = r00 * a + r01 * b + r02 * d
+            m[3 + col] = r10 * a + r11 * b + r12 * d
+            m[6 + col] = r20 * a + r21 * b + r22 * d
+        }
+        dirty = true
+        if (++rotations % 200 == 0) orthonormalize()
+    }
+
+    private fun orthonormalize() {
+        var n = sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2])
+        m[0] /= n; m[1] /= n; m[2] /= n
+        val d = m[0] * m[3] + m[1] * m[4] + m[2] * m[5]
+        m[3] -= d * m[0]; m[4] -= d * m[1]; m[5] -= d * m[2]
+        n = sqrt(m[3] * m[3] + m[4] * m[4] + m[5] * m[5])
+        m[3] /= n; m[4] /= n; m[5] /= n
+        m[6] = m[1] * m[5] - m[2] * m[4]
+        m[7] = m[2] * m[3] - m[0] * m[5]
+        m[8] = m[0] * m[4] - m[1] * m[3]
+    }
+}
+
+/** What happened during the current shot; the rules read this once the balls stop. */
+class ShotLog {
+    var firstHit = -1
+    val potted = ArrayList<Int>()
+    var railAfterContact = false
+    var cushionHits = 0
+
+    /** Where the cue ball was at its first contact, and the direction the ball it hit left in. */
+    var hitX = 0f
+    var hitY = 0f
+    var hitNx = 0f
+    var hitNy = 0f
+
+    fun reset() {
+        firstHit = -1
+        potted.clear()
+        railAfterContact = false
+        cushionHits = 0
+    }
+}
+
+class Sound(val type: Int, val vol: Float) {
+    companion object {
+        const val BALL = 0
+        const val CUSHION = 1
+        const val POCKET = 2
+        const val CUE = 3
+        const val CLICK = 4
+    }
+}
+
+/** The predicted path of a shot up to and just past the cue ball's first contact. Points are x, y pairs. */
+class Trace(private val cap: Int = 200) {
+    val pts = FloatArray(cap * 2)
+    var n = 0
+    val after = FloatArray(cap * 2)
+    var an = 0
+    var hitBall = -1
+
+    /** Cue ball position at contact (or where its path ends). */
+    var gx = 0f
+    var gy = 0f
+
+    /** Direction the object ball leaves in. */
+    var nx = 0f
+    var ny = 0f
+
+    fun add(x: Float, y: Float) {
+        if (n < cap) {
+            pts[n * 2] = x; pts[n * 2 + 1] = y; n++
+        }
+    }
+
+    fun addAfter(x: Float, y: Float) {
+        if (an < cap) {
+            after[an * 2] = x; after[an * 2 + 1] = y; an++
+        }
+    }
+}
+
+/**
+ * The balls and their motion. Stepping is deterministic: the same strike on the same layout gives
+ * the same result whether [visual] is on or not, so the computer player can try shots on a copy.
+ */
+class World(val visual: Boolean = true) {
+    val balls = Array(16) { Ball(it) }
+    val log = ShotLog()
+    val sounds = ArrayList<Sound>()
+    var time = 0f
+    private var scratch: World? = null
+
+    fun copy(): World {
+        val w = World(false)
+        for (i in balls.indices) w.balls[i].set(balls[i])
+        return w
+    }
+
+    fun moving(): Boolean {
+        for (b in balls) if (!b.potted && b.active) return true
+        return false
+    }
+
+    fun rack(rng: Random) {
+        val gap = 0.0005f
+        val dy = 2f * R + gap
+        val dx = dy * 0.8660254f
+        val slotX = FloatArray(15)
+        val slotY = FloatArray(15)
+        var i = 0
+        for (row in 0..4) for (k in 0..row) {
+            slotX[i] = Table.FOOT_X + row * dx
+            slotY[i] = Table.H / 2 + (k - row / 2f) * dy
+            i++
+        }
+        val solids = (1..7).shuffled(rng).toMutableList()
+        val stripes = (9..15).shuffled(rng).toMutableList()
+        val ids = IntArray(15)
+        ids[4] = 8
+        // One solid and one stripe in the two back corners.
+        val flip = rng.nextBoolean()
+        ids[10] = if (flip) solids.removeAt(0) else stripes.removeAt(0)
+        ids[14] = if (flip) stripes.removeAt(0) else solids.removeAt(0)
+        val rest = (solids + stripes).shuffled(rng)
+        var r = 0
+        for (slot in 0 until 15) if (ids[slot] == 0) ids[slot] = rest[r++]
+        for (slot in 0 until 15) {
+            val b = balls[ids[slot]]
+            b.stop()
+            b.potted = false
+            b.pocket = -1
+            b.x = slotX[slot]
+            b.y = slotY[slot]
+            resetOrientation(b, rng)
+        }
+        val cue = balls[0]
+        cue.stop()
+        cue.potted = false
+        cue.pocket = -1
+        cue.x = Table.HEAD_X
+        cue.y = Table.H / 2
+        resetOrientation(cue, rng)
+        log.reset()
+        sounds.clear()
+    }
+
+    private fun resetOrientation(b: Ball, rng: Random) {
+        if (!visual) return
+        for (k in 0..8) b.m[k] = if (k % 4 == 0) 1f else 0f
+        b.rotate(0f, 0f, (rng.nextFloat() - 0.5f) * 1.2f)
+        b.rotate((rng.nextFloat() - 0.5f) * 0.9f, (rng.nextFloat() - 0.5f) * 0.9f, 0f)
+        b.dirty = true
+    }
+
+    /**
+     * Hits the cue ball. [side] and [top] are tip offsets as a fraction of the ball radius:
+     * top > 0 is follow, top < 0 is draw, side > 0 is right-hand english. [elev] is the cue's
+     * elevation in radians: striking down on the ball with side turns part of the sidespin into
+     * spin about the line of travel, which makes the ball curve towards the side of the english.
+     */
+    fun strike(angle: Float, speed: Float, side: Float, top: Float, elev: Float = 0f) {
+        for (b in balls) {
+            b.railHits = 0
+            b.jawHits = 0
+        }
+        val c = balls[0]
+        val dx = cos(angle)
+        val dy = sin(angle)
+        val ce = cos(elev)
+        val se = sin(elev)
+        c.vx = dx * speed * ce
+        c.vy = dy * speed * ce
+        val along = speed * 2.5f * top * ce
+        val across = speed * 2.5f * side * se
+        c.wx = dx * along - dy * across
+        c.wy = dy * along + dx * across
+        c.s = -2.5f * speed * side * ce
+        // Jump: a steep, firm downward blow squeezes the ball into the slate and it springs up.
+        val up = if (elev > Phys.JUMP_ELEV) speed * se * Phys.JUMP_GAIN else 0f
+        c.z = 0f
+        c.vz = if (up > Phys.JUMP_MIN) up else 0f
+        if (visual) sounds += Sound(Sound.CUE, (0.35f + speed / 8f).coerceAtMost(1f))
+    }
+
+    fun step(dt: Float) {
+        var remaining = dt
+        var guard = 0
+        while (remaining > 1e-7f && guard++ < 400) {
+            var vmax2 = 0f
+            for (b in balls) {
+                if (b.potted) continue
+                val sp2 = b.vx * b.vx + b.vy * b.vy
+                if (sp2 > vmax2) vmax2 = sp2
+            }
+            val vmax = sqrt(vmax2)
+            val h = if (vmax * remaining > Phys.MAX_MOVE) Phys.MAX_MOVE / vmax else remaining
+            substep(h)
+            remaining -= h
+        }
+    }
+
+    private fun substep(h: Float) {
+        time += h
+        for (b in balls) {
+            if (b.potted) continue
+            val act = b.active
+            if (b.z > 0f || b.vz > 0f) {
+                // in the air: no cloth friction, just gravity
+                b.vz -= Phys.G * h
+                b.z += b.vz * h
+                b.x += b.vx * h
+                b.y += b.vy * h
+                if (b.z <= 0f) {
+                    b.z = 0f
+                    if (-b.vz > 0.7f) {
+                        if (visual) sounds += Sound(Sound.CUSHION, (-b.vz / 3f).coerceAtMost(0.8f))
+                        b.vz = -b.vz * 0.45f
+                    } else {
+                        b.vz = 0f
+                    }
+                }
+            } else if (act) {
+                friction(b, h)
+                b.x += b.vx * h
+                b.y += b.vy * h
+            }
+            if (b.s != 0f) {
+                val dec = Phys.SPIN_DECEL * h
+                b.s = if (abs(b.s) <= dec) 0f else b.s - (if (b.s > 0f) dec else -dec)
+            }
+            if (visual && (act || b.s != 0f)) b.rotate(-b.wy / R * h, b.wx / R * h, b.s / R * h)
+        }
+        for (pass in 0 until 4) {
+            var any = false
+            for (i in 0 until 16) {
+                val a = balls[i]
+                if (a.potted) continue
+                for (j in i + 1 until 16) {
+                    val b = balls[j]
+                    if (b.potted || (!a.active && !b.active)) continue
+                    if (abs(a.z - b.z) > Phys.CLEAR_BALL) continue
+                    val dx = b.x - a.x
+                    val dy = b.y - a.y
+                    val d2 = dx * dx + dy * dy
+                    if (d2 < D2) {
+                        collide(a, b, dx, dy, d2, h)
+                        any = true
+                    }
+                }
+            }
+            if (!any) break
+        }
+        for (b in balls) {
+            if (b.potted || !b.active) continue
+            if (b.z <= Phys.CLEAR_BALL) cushions(b)
+            pocketCheck(b)
+        }
+    }
+
+    private fun friction(b: Ball, h: Float) {
+        val ux = b.vx - b.wx
+        val uy = b.vy - b.wy
+        val u = sqrt(ux * ux + uy * uy)
+        if (u > 1e-4f) {
+            // Sliding: cloth friction acts against the contact point's slip.
+            val a = Phys.MU_SLIDE * Phys.G
+            val tRoll = u / (3.5f * a)
+            val t = if (tRoll < h) tRoll else h
+            val ex = ux / u
+            val ey = uy / u
+            b.vx -= a * t * ex
+            b.vy -= a * t * ey
+            if (tRoll <= h) {
+                b.wx = b.vx
+                b.wy = b.vy
+            } else {
+                b.wx += 2.5f * a * t * ex
+                b.wy += 2.5f * a * t * ey
+            }
+        } else {
+            val sp = sqrt(b.vx * b.vx + b.vy * b.vy)
+            val dec = Phys.MU_ROLL * Phys.G * h
+            if (sp <= dec || sp < 0.004f) {
+                b.vx = 0f; b.vy = 0f
+            } else {
+                val k = (sp - dec) / sp
+                b.vx *= k
+                b.vy *= k
+            }
+            b.wx = b.vx
+            b.wy = b.vy
+        }
+    }
+
+    private fun collide(a: Ball, b: Ball, dx0: Float, dy0: Float, d20: Float, h: Float) {
+        var dx = dx0
+        var dy = dy0
+        val dvx = b.vx - a.vx
+        val dvy = b.vy - a.vy
+        val bq = dx * dvx + dy * dvy
+        if (bq < 0f) {
+            // Rewind to the instant of contact so the collision normal is exact.
+            val aq = dvx * dvx + dvy * dvy
+            val cq = d20 - D2
+            var t = (-bq - sqrt(bq * bq - aq * cq)) / aq
+            if (t < -h) t = -h
+            a.x += a.vx * t; a.y += a.vy * t
+            b.x += b.vx * t; b.y += b.vy * t
+            dx = b.x - a.x
+            dy = b.y - a.y
+            val d = sqrt(dx * dx + dy * dy)
+            val nx = dx / d
+            val ny = dy / d
+            val vn = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny
+            if (vn > 0f) {
+                val j = (1f + Phys.E_BALL) * 0.5f * vn
+                a.vx -= j * nx; a.vy -= j * ny
+                b.vx += j * nx; b.vy += j * ny
+                // Friction where the balls touch: throws the struck ball and transfers sidespin.
+                val tx = -ny
+                val ty = nx
+                val slip = (a.vx * tx + a.vy * ty + a.s) - (b.vx * tx + b.vy * ty - b.s)
+                val jt = (slip / 7f).coerceIn(-Phys.MU_BALL * j, Phys.MU_BALL * j)
+                a.vx -= jt * tx; a.vy -= jt * ty; a.s -= 2.5f * jt
+                b.vx += jt * tx; b.vy += jt * ty; b.s -= 2.5f * jt
+                if (a.id == 0 && log.firstHit < 0) {
+                    log.firstHit = b.id
+                    log.hitX = a.x
+                    log.hitY = a.y
+                    val bs = sqrt(b.vx * b.vx + b.vy * b.vy)
+                    log.hitNx = if (bs > 1e-6f) b.vx / bs else nx
+                    log.hitNy = if (bs > 1e-6f) b.vy / bs else ny
+                }
+                if (visual && vn > 0.03f) sounds += Sound(Sound.BALL, (vn / 4f).coerceAtMost(1f))
+            }
+            a.x -= a.vx * t; a.y -= a.vy * t
+            b.x -= b.vx * t; b.y -= b.vy * t
+            dx = b.x - a.x
+            dy = b.y - a.y
+        }
+        val d2 = dx * dx + dy * dy
+        if (d2 < D2) {
+            val d = sqrt(d2)
+            val push = (2f * R * 1.00002f - d) * 0.5f
+            val nx = if (d > 1e-6f) dx / d else 1f
+            val ny = if (d > 1e-6f) dy / d else 0f
+            a.x -= nx * push; a.y -= ny * push
+            b.x += nx * push; b.y += ny * push
+        }
+    }
+
+    private fun cushions(b: Ball) {
+        if (b.x > R && b.x < Table.W - R && b.y > R && b.y < Table.H - R) return
+        for (sg in Table.segs) {
+            val ex = sg.bx - sg.ax
+            val ey = sg.by - sg.ay
+            var t = ((b.x - sg.ax) * ex + (b.y - sg.ay) * ey) / (ex * ex + ey * ey)
+            if (t < 0f) t = 0f else if (t > 1f) t = 1f
+            val cx = sg.ax + ex * t
+            val cy = sg.ay + ey * t
+            var nx = b.x - cx
+            var ny = b.y - cy
+            val d2 = nx * nx + ny * ny
+            if (d2 >= R * R || d2 < 1e-12f) continue
+            val d = sqrt(d2)
+            nx /= d
+            ny /= d
+            b.x = cx + nx * R
+            b.y = cy + ny * R
+            val vn = b.vx * nx + b.vy * ny
+            if (vn >= 0f) continue
+            val e = (0.86f - 0.03f * -vn).coerceIn(0.62f, 0.86f)
+            val tx = -ny
+            val ty = nx
+            val vt = b.vx * tx + b.vy * ty
+            // Cushion friction against the slip of the contact point, which sidespin changes.
+            val slip = vt - b.s
+            val maxJ = Phys.MU_CUSHION * (1f + e) * -vn
+            val dvt = (-slip * 2f / 7f).coerceIn(-maxJ, maxJ)
+            val vt2 = vt + dvt
+            b.s -= 2.5f * dvt
+            val vn2 = -e * vn
+            b.vx = vn2 * nx + vt2 * tx
+            b.vy = vn2 * ny + vt2 * ty
+            val wt = b.wx * tx + b.wy * ty
+            val wn = 0.5f * vn2
+            b.wx = wn * nx + wt * tx
+            b.wy = wn * ny + wt * ty
+            log.cushionHits++
+            if (!sg.cushion) b.jawHits++
+            if (sg.cushion) {
+                b.railHits++
+                b.railX = b.x
+                b.railY = b.y
+            }
+            if (log.firstHit >= 0) log.railAfterContact = true
+            if (visual && -vn > 0.05f) sounds += Sound(Sound.CUSHION, (-vn / 4f).coerceAtMost(1f))
+        }
+    }
+
+    private fun pocketCheck(b: Ball) {
+        val ps = Table.pockets
+        for (i in ps.indices) {
+            val p = ps[i]
+            val dx = b.x - p.x
+            val dy = b.y - p.y
+            if (b.z < R && dx * dx + dy * dy < p.r * p.r) {
+                pot(b, i)
+                return
+            }
+        }
+        // A ball that comes to rest hanging over the drop falls in.
+        val over = 0.5f * R
+        if (b.z <= 0f && (b.x < -over || b.x > Table.W + over || b.y < -over || b.y > Table.H + over) && b.vx * b.vx + b.vy * b.vy < 0.09f) {
+            pot(b, nearestPocket(b))
+            return
+        }
+        val lim = 2.2f * R
+        if (b.x < -lim || b.x > Table.W + lim || b.y < -lim || b.y > Table.H + lim) {
+            pot(b, nearestPocket(b))
+        }
+    }
+
+    private fun nearestPocket(b: Ball): Int {
+        val ps = Table.pockets
+        var best = 0
+        var bd = Float.MAX_VALUE
+        for (i in ps.indices) {
+            val dx = b.x - ps[i].x
+            val dy = b.y - ps[i].y
+            val d = dx * dx + dy * dy
+            if (d < bd) {
+                bd = d
+                best = i
+            }
+        }
+        return best
+    }
+
+    private fun pot(b: Ball, pocket: Int) {
+        if (visual) {
+            val sp = sqrt(b.vx * b.vx + b.vy * b.vy)
+            sounds += Sound(Sound.POCKET, (0.5f + sp / 5f).coerceAtMost(1f))
+        }
+        b.stop()
+        b.potted = true
+        b.pocket = pocket
+        b.potTime = time
+        log.potted += b.id
+        if (log.firstHit >= 0) log.railAfterContact = true
+    }
+
+    /**
+     * Plays the shot on a scratch copy of the table and records the cue ball's path to its first
+     * contact, the direction the struck ball leaves in, and the next [afterLen] metres of the cue
+     * ball's travel. Because it is the real simulation, curve, throw, follow and draw all show.
+     */
+    fun trace(angle: Float, speed: Float, side: Float, top: Float, elev: Float, afterLen: Float, out: Trace) {
+        val w = scratch ?: World(false).also { scratch = it }
+        for (i in balls.indices) w.balls[i].set(balls[i])
+        w.log.reset()
+        val c = w.balls[0]
+        out.n = 0
+        out.an = 0
+        out.hitBall = -1
+        out.add(c.x, c.y)
+        w.strike(angle, speed, side, top, elev)
+        var ticks = 0
+        while (ticks++ < 2400) {
+            w.step(Phys.TICK)
+            if (w.log.firstHit >= 0 || w.log.cushionHits > 0 || c.potted || !c.active) break
+            if (ticks % 3 == 0) out.add(c.x, c.y)
+        }
+        if (w.log.firstHit < 0) {
+            out.gx = c.x
+            out.gy = c.y
+            out.add(c.x, c.y)
+            return
+        }
+        out.hitBall = w.log.firstHit
+        out.gx = w.log.hitX
+        out.gy = w.log.hitY
+        out.nx = w.log.hitNx
+        out.ny = w.log.hitNy
+        out.add(out.gx, out.gy)
+        out.addAfter(out.gx, out.gy)
+        var len = 0f
+        var px = out.gx
+        var py = out.gy
+        ticks = 0
+        while (ticks++ < 400 && len < afterLen && !c.potted && c.active) {
+            w.step(Phys.TICK)
+            if (ticks % 2 == 0) {
+                len += sqrt((c.x - px) * (c.x - px) + (c.y - py) * (c.y - py))
+                px = c.x
+                py = c.y
+                out.addAfter(px, py)
+            }
+        }
+    }
+}
