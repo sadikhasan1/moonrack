@@ -42,6 +42,10 @@ when someone plays a good shot.
   that leaves nothing on; a groan for the one that rattles in the jaws. Or switch the crowd
   off and hear only the balls.
 
+<p align="center">
+  <img src="docs/curve.png" alt="A curve shot with the cue raised">
+</p>
+
 ## Opponents
 
 <p align="center">
@@ -72,6 +76,10 @@ Set it up how you like it:
 - **Shot clock:** off, 20, 30 or 45 seconds.
 - **Call the 8-ball pocket:** on or off.
 - **Cloth:** six colours, and a table speed slider from slow and grippy to fast and slick.
+
+<p align="center">
+  <img src="docs/settings.png" alt="The settings screen">
+</p>
 
 ## Replays
 
