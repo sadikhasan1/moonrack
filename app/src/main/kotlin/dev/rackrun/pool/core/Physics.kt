@@ -21,6 +21,17 @@ object Phys {
     /** Friction between two balls: gives throw and passes sidespin from one ball to the next. */
     const val MU_BALL = 0.06f
     const val MAX_MOVE = 0.25f * R
+
+    /**
+     * How the cloth plays, from -1 to 1. Below zero it grips: the balls roll less far, and spin
+     * bites harder on the cloth and the cushions and lasts longer. Above zero it is slick and
+     * fast: the balls run on, and spin does less. Zero is the standard table.
+     */
+    @JvmField var cloth = 0f
+    val muRoll: Float get() = MU_ROLL * (1f - 0.35f * cloth)
+    val muSlide: Float get() = MU_SLIDE * (1f - 0.35f * cloth)
+    val muCushion: Float get() = MU_CUSHION * (1f - 0.4f * cloth)
+    val spinDecel: Float get() = SPIN_DECEL * (1f + 0.4f * cloth)
     /** Cue elevation (radians) from which a firm hit makes the cue ball jump, and how much of the downward blow comes back as lift. */
     const val JUMP_ELEV = 0.38f
     const val JUMP_GAIN = 0.6f
@@ -157,6 +168,9 @@ class Trace(private val cap: Int = 200) {
     val after = FloatArray(cap * 2)
     var an = 0
     var hitBall = -1
+
+    /** True when the ball came to rest before it reached a ball or a cushion. */
+    var stopped = false
 
     /** Cue ball position at contact (or where its path ends). */
     var gx = 0f
@@ -325,7 +339,7 @@ class World(val visual: Boolean = true) {
                 b.y += b.vy * h
             }
             if (b.s != 0f) {
-                val dec = Phys.SPIN_DECEL * h
+                val dec = Phys.spinDecel * h
                 b.s = if (abs(b.s) <= dec) 0f else b.s - (if (b.s > 0f) dec else -dec)
             }
             if (visual && (act || b.s != 0f)) b.rotate(-b.wy / R * h, b.wx / R * h, b.s / R * h)
@@ -363,7 +377,7 @@ class World(val visual: Boolean = true) {
         val u = sqrt(ux * ux + uy * uy)
         if (u > 1e-4f) {
             // Sliding: cloth friction acts against the contact point's slip.
-            val a = Phys.MU_SLIDE * Phys.G
+            val a = Phys.muSlide * Phys.G
             val tRoll = u / (3.5f * a)
             val t = if (tRoll < h) tRoll else h
             val ex = ux / u
@@ -379,7 +393,7 @@ class World(val visual: Boolean = true) {
             }
         } else {
             val sp = sqrt(b.vx * b.vx + b.vy * b.vy)
-            val dec = Phys.MU_ROLL * Phys.G * h
+            val dec = Phys.muRoll * Phys.G * h
             if (sp <= dec || sp < 0.004f) {
                 b.vx = 0f; b.vy = 0f
             } else {
@@ -475,7 +489,7 @@ class World(val visual: Boolean = true) {
             val vt = b.vx * tx + b.vy * ty
             // Cushion friction against the slip of the contact point, which sidespin changes.
             val slip = vt - b.s
-            val maxJ = Phys.MU_CUSHION * (1f + e) * -vn
+            val maxJ = Phys.muCushion * (1f + e) * -vn
             val dvt = (-slip * 2f / 7f).coerceIn(-maxJ, maxJ)
             val vt2 = vt + dvt
             b.s -= 2.5f * dvt
@@ -550,19 +564,75 @@ class World(val visual: Boolean = true) {
         if (log.firstHit >= 0) log.railAfterContact = true
     }
 
+    /** Extends a path that stopped short, straight on from its last direction, to the first ball or cushion. */
+    private fun carryOn(out: Trace, angle: Float, through: Boolean) {
+        val n = out.n
+        val ox = out.pts[n * 2 - 2]
+        val oy = out.pts[n * 2 - 1]
+        var dx = cos(angle)
+        var dy = sin(angle)
+        // the direction the ball was last travelling in, from far enough back to be steady
+        for (i in n - 2 downTo 0) {
+            val ex = ox - out.pts[i * 2]
+            val ey = oy - out.pts[i * 2 + 1]
+            val d = sqrt(ex * ex + ey * ey)
+            if (d > 0.5f * R) {
+                dx = ex / d
+                dy = ey / d
+                break
+            }
+        }
+        var best = Float.MAX_VALUE
+        if (dx > 1e-6f) best = minOf(best, (Table.W - R - ox) / dx) else if (dx < -1e-6f) best = minOf(best, (R - ox) / dx)
+        if (dy > 1e-6f) best = minOf(best, (Table.H - R - oy) / dy) else if (dy < -1e-6f) best = minOf(best, (R - oy) / dy)
+        if (best == Float.MAX_VALUE || best < 0f) return
+        var hit = -1
+        if (!through) {
+            for (i in 1 until balls.size) {
+                val b = balls[i]
+                if (b.potted) continue
+                val mx = b.x - ox
+                val my = b.y - oy
+                val along = mx * dx + my * dy
+                if (along <= 0f) continue
+                val off2 = mx * mx + my * my - along * along
+                if (off2 >= D2) continue
+                val t = along - sqrt(D2 - off2)
+                if (t >= 0f && t < best) {
+                    best = t
+                    hit = i
+                }
+            }
+        }
+        out.gx = ox + dx * best
+        out.gy = oy + dy * best
+        out.add(out.gx, out.gy)
+        if (hit >= 0) {
+            out.hitBall = hit
+            out.nx = (balls[hit].x - out.gx) / (2f * R)
+            out.ny = (balls[hit].y - out.gy) / (2f * R)
+        }
+    }
+
     /**
      * Plays the shot on a scratch copy of the table and records the cue ball's path to its first
      * contact, the direction the struck ball leaves in, and the next [afterLen] metres of the cue
      * ball's travel. Because it is the real simulation, curve, throw, follow and draw all show.
+     *
+     * [Trace.stopped] is set when the ball came to rest before reaching a ball or a cushion. With
+     * [carry], such a path is carried straight on to the next ball or cushion. With [through] the
+     * other balls are ignored and the path runs on to a cushion.
      */
-    fun trace(angle: Float, speed: Float, side: Float, top: Float, elev: Float, afterLen: Float, out: Trace) {
+    fun trace(angle: Float, speed: Float, side: Float, top: Float, elev: Float, afterLen: Float, out: Trace, through: Boolean = false, carry: Boolean = false) {
         val w = scratch ?: World(false).also { scratch = it }
         for (i in balls.indices) w.balls[i].set(balls[i])
+        if (through) for (i in 1 until w.balls.size) w.balls[i].potted = true
         w.log.reset()
         val c = w.balls[0]
         out.n = 0
         out.an = 0
         out.hitBall = -1
+        out.stopped = false
         out.add(c.x, c.y)
         w.strike(angle, speed, side, top, elev)
         var ticks = 0
@@ -575,6 +645,10 @@ class World(val visual: Boolean = true) {
             out.gx = c.x
             out.gy = c.y
             out.add(c.x, c.y)
+            if (!c.potted && w.log.cushionHits == 0) {
+                out.stopped = true
+                if (carry) carryOn(out, angle, through)
+            }
             return
         }
         out.hitBall = w.log.firstHit

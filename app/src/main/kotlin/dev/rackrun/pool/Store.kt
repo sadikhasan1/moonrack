@@ -9,6 +9,9 @@ class Store(ctx: Context) {
     private val sp = ctx.getSharedPreferences("rackrun", Context.MODE_PRIVATE)
 
     var felt = sp.getInt("felt", 0)
+
+    /** How the cloth plays, -1 (grips: more spin, slower) to 1 (slick: less spin, faster). */
+    var cloth = sp.getFloat("cloth", 0f).coerceIn(-1f, 1f)
     /** Opponent list layout: 0 names only, 1 small cards with stat numbers, 2 full cards. */
     var oppView = sp.getInt("oppView", 0).coerceIn(0, 2)
     var timer = sp.getInt("timer", 30)
@@ -44,7 +47,7 @@ class Store(ctx: Context) {
 
     fun save() {
         val e = sp.edit()
-        e.putInt("felt", felt).putInt("oppView", oppView).putInt("oppSort", oppSort).putInt("timer", timer).putBoolean("callPocket", callPocket)
+        e.putInt("felt", felt).putFloat("cloth", cloth).putInt("oppView", oppView).putInt("oppSort", oppSort).putInt("timer", timer).putBoolean("callPocket", callPocket)
             .putBoolean("sound", sound).putBoolean("crowd", crowd).putInt("format", format).putInt("breakRule", breakRule).putBoolean("freeBuild", freeBuild).putInt("opp", opp).putInt("watchA", watchA).putInt("watchB", watchB)
             .putString("p1", p1).putString("p2", p2)
             .putInt("cueIdx", cueIdx)

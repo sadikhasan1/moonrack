@@ -71,7 +71,7 @@ Set it up how you like it:
 - **Break:** decided by coin toss or by a lag to the head cushion; alternate breaks or winner breaks.
 - **Shot clock:** off, 20, 30 or 45 seconds.
 - **Call the 8-ball pocket:** on or off.
-- **Cloth:** six colours.
+- **Cloth:** six colours, and a table speed slider from slow and grippy to fast and slick.
 
 ## Replays
 
@@ -115,6 +115,8 @@ Moonrack is plain Kotlin drawn on a single custom view, with no third-party libr
 the project builds with nothing but the Android SDK.
 
 ## Licence and credits
+
+What changed in each version is in the [changelog](CHANGELOG.md).
 
 The code is licensed under the [Apache License 2.0](LICENSE).
 

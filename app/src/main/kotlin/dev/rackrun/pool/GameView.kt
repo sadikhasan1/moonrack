@@ -265,6 +265,7 @@ class GameView(private val act: Activity) : View(act) {
     private val shooterCue: CueConfig get() = if (aiTurn) aiCue else myCue
 
     init {
+        Phys.cloth = store.cloth
         isHapticFeedbackEnabled = true
         for (b in menuBalls) b.rotate(rng.nextFloat() - 0.5f, rng.nextFloat() - 0.5f, 0f)
     }
@@ -1782,8 +1783,8 @@ class GameView(private val act: Activity) : View(act) {
         btn(il + 3f * u, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
         if (!localBuild) btn(vw - ir - 27f * u, 3f * u, 24f * u, 8f * u, "Credits", K_CHIP) { screen = Screen.CREDITS }
         val x = il + 62f * u
-        val h = 7.4f * u
-        fun rowY(i: Int) = 14f * u + i * 9.35f * u
+        val h = 7f * u
+        fun rowY(i: Int) = 14f * u + i * SET_PITCH * u
         fun chips(row: Int, labels: List<String>, current: Int, w: Float = 21f * u, set: (Int) -> Unit) {
             for (k in labels.indices) {
                 btn(x + k * (w + 1.5f * u), rowY(row), w, h, labels[k], K_CHIP, k == current) {
@@ -1798,18 +1799,18 @@ class GameView(private val act: Activity) : View(act) {
                 store.save()
             }
         }
-        btn(x, rowY(1), 44f * u, h, oppName(store.opp), K_CHIP) { openOpponents(0) }
-        chips(2, listOf("Single", "Best of 3", "Best of 5", "Best of 7", "2 in a row"), store.format, 19f * u) { store.format = it }
-        chips(3, listOf("Toss · alternate", "Toss · winner", "Lag · alternate", "Lag · winner"), store.breakRule, 26f * u) { store.breakRule = it }
-        chips(4, listOf("Off", "20 s", "30 s", "45 s"), TIMERS.indexOf(store.timer).coerceAtLeast(0)) { store.timer = TIMERS[it] }
-        chips(5, listOf("Off", "On"), if (store.callPocket) 1 else 0) { store.callPocket = it == 1 }
-        chips(6, listOf("Off", "Table only", "Table + crowd"), if (!store.sound) 0 else if (store.crowd) 2 else 1, 25f * u) {
+        btn(x, rowY(2), 44f * u, h, oppName(store.opp), K_CHIP) { openOpponents(0) }
+        chips(3, listOf("Single", "Best of 3", "Best of 5", "Best of 7", "2 in a row"), store.format, 19f * u) { store.format = it }
+        chips(4, listOf("Toss · alternate", "Toss · winner", "Lag · alternate", "Lag · winner"), store.breakRule, 26f * u) { store.breakRule = it }
+        chips(5, listOf("Off", "20 s", "30 s", "45 s"), TIMERS.indexOf(store.timer).coerceAtLeast(0)) { store.timer = TIMERS[it] }
+        chips(6, listOf("Off", "On"), if (store.callPocket) 1 else 0) { store.callPocket = it == 1 }
+        chips(7, listOf("Off", "Table only", "Table + crowd"), if (!store.sound) 0 else if (store.crowd) 2 else 1, 25f * u) {
             store.sound = it >= 1
             store.crowd = it == 2
             sfx.enabled = store.sound
             sfx.crowdOn = store.crowd
         }
-        chips(7, listOf("${CueConfig.BUDGET}-point budget", "Free build"), if (store.freeBuild) 1 else 0, 36f * u) {
+        chips(8, listOf("${CueConfig.BUDGET}-point budget", "Free build"), if (store.freeBuild) 1 else 0, 36f * u) {
             store.freeBuild = it == 1
             if (!store.freeBuild) for (q in store.cues) while (q.total() > CueConfig.BUDGET) {
                 var hi = 0
@@ -1817,8 +1818,8 @@ class GameView(private val act: Activity) : View(act) {
                 q.setStat(hi, q.stat(hi) - 1)
             }
         }
-        btn(x, rowY(8), 36f * u, h, store.p1, K_CHIP) { prompt("Player 1 name", store.p1) { store.p1 = it; store.save() } }
-        btn(x + 37.5f * u, rowY(8), 36f * u, h, store.p2, K_CHIP) { prompt("Player 2 name", store.p2) { store.p2 = it; store.save() } }
+        btn(x, rowY(9), 36f * u, h, store.p1, K_CHIP) { prompt("Player 1 name", store.p1) { store.p1 = it; store.save() } }
+        btn(x + 37.5f * u, rowY(9), 36f * u, h, store.p2, K_CHIP) { prompt("Player 2 name", store.p2) { store.p2 = it; store.save() } }
     }
 
     private val oppRect = RectF()
@@ -2208,6 +2209,9 @@ class GameView(private val act: Activity) : View(act) {
                 downBtn = btns.lastOrNull { it.r.contains(x, y) }
                 if (downBtn != null) {
                     touchMode = T_BTN
+                } else if (screen == Screen.SETTINGS && abs(y - clothY()) < 4f * u && x > clothX0() - 4f * u && x < clothX1() + 4f * u) {
+                    touchMode = T_CLOTH
+                    setCloth(x)
                 } else if (screen == Screen.GAME) {
                     gameDown(x, y)
                 }
@@ -2221,6 +2225,7 @@ class GameView(private val act: Activity) : View(act) {
                     oppScroll = (oppScroll - (y - lastY)).coerceIn(0f, oppMaxScroll())
                 }
                 if (screen == Screen.GAME) gameMove(x, y)
+                if (touchMode == T_CLOTH) setCloth(x)
                 lastY = y
             }
             MotionEvent.ACTION_UP -> {
@@ -2231,6 +2236,7 @@ class GameView(private val act: Activity) : View(act) {
                 } else if (screen == Screen.GAME) {
                     gameUp(x, y)
                 }
+                if (touchMode == T_CLOTH) store.save()
                 touchMode = 0
                 downBtn = null
                 pressIdx = -1
@@ -2728,8 +2734,38 @@ class GameView(private val act: Activity) : View(act) {
     private fun drawSettings(c: Canvas) {
         drawBackdrop(c)
         txt(c, "SETTINGS", il + 23f * u, 7f * u, 6f * u, Pal.GOLD)
-        val names = arrayOf("Table cloth", "Opponent", "Match", "Break", "Shot clock", "Call the 8-ball pocket", "Sound", "Cue building", "Player names")
-        for (i in names.indices) txt(c, names[i], il + 8f * u, 14f * u + i * 9.35f * u + 3.7f * u, 3.6f * u, Pal.TEXT)
+        val names = arrayOf("Table cloth", "Table speed", "Opponent", "Match", "Break", "Shot clock", "Call the 8-ball pocket", "Sound", "Cue building", "Player names")
+        for (i in names.indices) txt(c, names[i], il + 8f * u, 14f * u + i * SET_PITCH * u + 3.5f * u, 3.6f * u, Pal.TEXT)
+        // the cloth slider: grip and spin to the left, speed to the right
+        val y = clothY()
+        val x0 = clothX0()
+        val x1 = clothX1()
+        txt(c, "Slow · grippy", x0 - 2.5f * u, y, 2.5f * u, if (store.cloth < 0f) Pal.GOLD else Pal.DIM, Paint.Align.RIGHT, false)
+        txt(c, "Fast · slick", x1 + 2.5f * u, y, 2.5f * u, if (store.cloth > 0f) Pal.GOLD else Pal.DIM, Paint.Align.LEFT, false)
+        fill(0xFF263730.toInt())
+        c.drawRoundRect(x0, y - 0.7f * u, x1, y + 0.7f * u, 0.7f * u, 0.7f * u, p)
+        val mid = (x0 + x1) / 2f
+        val kx = mid + store.cloth * (x1 - x0) / 2f
+        fill(Pal.GOLD)
+        c.drawRoundRect(min(mid, kx), y - 0.7f * u, max(mid, kx), y + 0.7f * u, 0.7f * u, 0.7f * u, p)
+        fill(Pal.DIM)
+        c.drawRect(mid - 0.2f * u, y - 1.8f * u, mid + 0.2f * u, y + 1.8f * u, p)
+        fill(if (touchMode == T_CLOTH) Pal.GOLD else Pal.TEXT)
+        c.drawCircle(kx, y, 2.4f * u, p)
+    }
+
+    private fun clothY(): Float = 14f * u + 1 * SET_PITCH * u + 3.5f * u
+
+    private fun clothX0(): Float = il + 62f * u + 22f * u
+
+    private fun clothX1(): Float = clothX0() + min(60f * u, vw - ir - clothX0() - 22f * u)
+
+    /** Moves the cloth slider to the finger, in nine steps with a notch at the standard table. */
+    private fun setCloth(x: Float) {
+        val half = (clothX1() - clothX0()) / 2f
+        val v = ((x - clothX0() - half) / half).coerceIn(-1f, 1f)
+        store.cloth = (v * 4f).roundToInt() / 4f
+        Phys.cloth = store.cloth
     }
 
     private fun drawBanner(c: Canvas, text: String, k: Float, color: Int) {
@@ -2890,6 +2926,46 @@ class GameView(private val act: Activity) : View(act) {
         }
     }
 
+    private val gentleKey = FloatArray(6) { Float.NaN }
+    private var gentleFrac = 1f
+
+    /**
+     * The lowest power, as a fraction of the cue's top speed, at which the shot now aimed reaches a
+     * ball or a cushion; [from] is a power known to fall short. It depends on the aim, spin and cue
+     * angle but not on the power being pulled, so it is worked out once and kept until one of those changes.
+     */
+    private fun gentlest(from: Float, cue: CueConfig): Float {
+        val top = cue.maxSpeed()
+        // where every ball lies, as one number: the answer is kept until the table changes
+        var layout = 0f
+        for (b in world.balls) if (!b.potted) layout += (b.x * 31f + b.y * 17f) * (b.id + 1)
+        val k = gentleKey
+        if (k[0] == angle && k[1] == spinX && k[2] == spinY && k[3] == elev && k[4] == layout && k[5] == top) return max(gentleFrac, from)
+        fun stops(f: Float): Boolean {
+            world.trace(angle, f * top, spinX * cue.maxOffset(), spinY * cue.maxOffset(), elev, 0f, fan)
+            return fan.stopped
+        }
+        // The search always starts from nothing, never from the power being pulled, so the same
+        // shot always gives exactly the same answer.
+        var lo = 0f
+        var hi = 0.03f
+        while (hi < 1f && stops(hi)) {
+            lo = hi
+            hi = min(1f, hi * 1.5f + 0.03f)
+        }
+        if (hi < 1f || !stops(1f)) {
+            for (i in 0 until 10) {
+                val mid = (lo + hi) / 2f
+                if (stops(mid)) lo = mid else hi = mid
+            }
+            // a touch more, so the ball clearly arrives instead of dying on the cushion's edge
+            hi = min(1f, hi * 1.04f)
+        }
+        k[0] = angle; k[1] = spinX; k[2] = spinY; k[3] = elev; k[4] = layout; k[5] = top
+        gentleFrac = hi
+        return max(hi, from)
+    }
+
     /** Spreads the [n] points of [src] (x, y pairs) evenly along their path into the [FAN_PTS] points of [dst]. */
     private fun resample(src: FloatArray, n: Int, dst: FloatArray) {
         if (n < 2) return
@@ -2925,6 +3001,13 @@ class GameView(private val act: Activity) : View(act) {
         val frac = ai?.speedFrac ?: speedFrac(if (power > 0.03f) power else 0.5f)
         val len = cue.guideLen()
         world.trace(angle, frac * cue.maxSpeed(), spinX * cue.maxOffset(), spinY * cue.maxOffset(), elev, len * 0.55f, trace)
+        if (ai == null && trace.stopped) {
+            // Too soft to reach anything. The guide does not give away where the ball would die: it
+            // shows the path of the gentlest hit that does get to a ball or a cushion. That hit is found
+            // exactly, so the line holds still while the power is pulled up towards it.
+            val f = gentlest(frac, cue)
+            world.trace(angle, f * cue.maxSpeed(), spinX * cue.maxOffset(), spinY * cue.maxOffset(), elev, len * 0.55f, trace, false, true)
+        }
         val gx = ox + trace.gx * sc
         val gy = oy + trace.gy * sc
         val legal = trace.hitBall < 0 || game.isLegalTarget(world, trace.hitBall)
@@ -2936,21 +3019,24 @@ class GameView(private val act: Activity) : View(act) {
         val fy = oy + cb.y * sc
         var fadeR = 0.3f * sc
         for (i in 0 until trace.n) fadeR = max(fadeR, hypot(ox + trace.pts[i * 2] * sc - fx, oy + trace.pts[i * 2 + 1] * sc - fy))
+        // the soft light is not stopped by balls in the way: it washes on to the cushion
+        var fanR = fadeR
         // With the cue raised the path depends on how hard the ball is hit. The whole range from a soft
         // hit to a full one is shown as a beam of light: brightest through the middle, fading to the edges.
         if (ai == null && elev > 0.04f) {
             for (k in 0 until FAN_N) {
                 val pw = 0.12f + 0.88f * k / (FAN_N - 1)
-                world.trace(angle, speedFrac(pw) * cue.maxSpeed(), spinX * cue.maxOffset(), spinY * cue.maxOffset(), elev, 0f, fan)
-                fanN[k] = fan.n
+                world.trace(angle, speedFrac(pw) * cue.maxSpeed(), spinX * cue.maxOffset(), spinY * cue.maxOffset(), elev, 0f, fan, true)
+                // a hit too soft to reach a cushion adds no light
+                fanN[k] = if (fan.stopped) 0 else fan.n
                 System.arraycopy(fan.pts, 0, fanPts[k], 0, fan.n * 2)
-                for (i in 0 until fan.n) fadeR = max(fadeR, hypot(ox + fan.pts[i * 2] * sc - fx, oy + fan.pts[i * 2 + 1] * sc - fy))
+                for (i in 0 until fan.n) fanR = max(fanR, hypot(ox + fan.pts[i * 2] * sc - fx, oy + fan.pts[i * 2 + 1] * sc - fy))
             }
             p.style = Paint.Style.FILL
-            p.shader = RadialGradient(fx, fy, fadeR, intArrayOf(0xFFFFF4C8.toInt(), 0xFFFFF4C8.toInt(), 0x30FFF4C8), floatArrayOf(0f, 0.15f, 1f), Shader.TileMode.CLAMP)
+            p.shader = RadialGradient(fx, fy, fanR, intArrayOf(0xFFFFF4C8.toInt(), 0xFFFFF4C8.toInt(), 0x00FFF4C8), floatArrayOf(0f, 0.1f, 1f), Shader.TileMode.CLAMP)
             // Each traced path is evened out to the same number of points, and the gaps between
             // neighbours are filled with thin in-between strips, so the beam shades smoothly.
-            for (k in 0 until FAN_N) resample(fanPts[k], fanN[k], fanEven[k])
+            for (k in 0 until FAN_N) if (fanN[k] >= 2) resample(fanPts[k], fanN[k], fanEven[k])
             val mid = (FAN_N - 1) / 2f
             val total = (FAN_N - 1) * FAN_SUB
             for (j in 0 until total) {
@@ -3501,6 +3587,9 @@ class GameView(private val act: Activity) : View(act) {
         const val T_CUE = 5
         const val T_SPIN = 6
         const val T_ELEV = 7
+        const val T_CLOTH = 8
+        /** Height of one settings row, in units. */
+        const val SET_PITCH = 8.5f
         const val MAX_ELEV = 0.87f
         const val MAKER_NAME = "Sadik Hasan"
         const val MAKER_GITHUB = "https://github.com/sadikhasan1"

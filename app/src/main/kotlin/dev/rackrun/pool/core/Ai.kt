@@ -569,7 +569,7 @@ object Ai {
 
     /** Speed, as a fraction of the cue's maximum, that carries the object ball to the pocket with some pace to spare. */
     private fun estimate(c: Cand, cue: CueConfig): Float {
-        val a = Phys.MU_ROLL * Phys.G
+        val a = Phys.muRoll * Phys.G
         val vOb = sqrt(2f * a * c.d2) * 1.25f + 0.9f
         val vCue = vOb / c.cos / ((1f + Phys.E_BALL) * 0.5f)
         val v = sqrt(vCue * vCue + 2f * a * c.d1 * 2.2f)
