@@ -141,10 +141,12 @@ class CoreTest {
             repeat(100) { w.step(Phys.TICK) }   // stop well short of the far cushion
             return w.balls[0].y - 0.56f
         }
-        val flat = endY(0.5f, 0f); val right = endY(0.5f, 0.5f); val left = endY(-0.5f, 0.5f)
+        // the cue is raised, but kept below the angle at which a hit this firm would jump the ball
+        val e = Phys.JUMP_ELEV - 0.02f
+        val flat = endY(0.5f, 0f); val right = endY(0.5f, e); val left = endY(-0.5f, e)
         println("curve: flat=$flat right=$right left=$left")
         assertEquals(0f, flat, 0.001f)
-        assertTrue("right english curves right (down the screen when shooting +x)", right > 0.05f)
+        assertTrue("right english curves right (down the screen when shooting +x)", right > 0.03f)
         assertEquals(-right, left, 0.005f)
     }
 
@@ -402,6 +404,15 @@ class CoreTest {
         println("jump shot first hit: ${jump.log.firstHit}, cue ball ends at x=${jump.balls[0].x}")
         assertEquals(3, jump.log.firstHit)
         assertTrue(!jump.balls[0].potted)
+        // an ordinary firm hit, not only a full-power one, clears a blocker that is close in front
+        for ((gap, speed, elev) in listOf(Triple(0.2f, 3.5f, 0.7f), Triple(0.15f, 3.5f, 0.8f), Triple(0.25f, 4.5f, 0.5f), Triple(0.4f, 5f, 0.6f))) {
+            val m = empty()
+            put(m, 0, 0.5f, 0.56f); put(m, 9, 0.5f + gap, 0.56f); put(m, 3, 1.6f, 0.56f)
+            m.log.reset(); m.strike(0f, speed, 0f, 0f, elev); run(m)
+            println("jump over a ball $gap m away at $speed m/s, cue at $elev rad: first hit ${m.log.firstHit}, cue ball potted ${m.balls[0].potted}")
+            assertEquals("blocker $gap m away, $speed m/s, $elev rad", 3, m.log.firstHit)
+            assertTrue(!m.balls[0].potted)
+        }
         // a gentle raised hit does not leave the cloth
         val w = empty(); put(w, 0, 0.5f, 0.56f); put(w, 9, 0.75f, 0.56f)
         w.strike(0f, 1.2f, 0f, 0f, 0.7f); run(w)

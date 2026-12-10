@@ -23,8 +23,10 @@ object Phys {
     const val MAX_MOVE = 0.25f * R
     /** Cue elevation (radians) from which a firm hit makes the cue ball jump, and how much of the downward blow comes back as lift. */
     const val JUMP_ELEV = 0.38f
-    const val JUMP_GAIN = 0.3f
+    const val JUMP_GAIN = 0.6f
     const val JUMP_MIN = 0.45f
+    /** The fastest the ball can leave the cloth: about 15 cm of height, so a hard jump does not sail off the table. */
+    const val JUMP_MAX = 1.7f
     /** A ball this far off the cloth clears another ball or a cushion. */
     const val CLEAR_BALL = 1.3f * R
 }
@@ -276,7 +278,7 @@ class World(val visual: Boolean = true) {
         // Jump: a steep, firm downward blow squeezes the ball into the slate and it springs up.
         val up = if (elev > Phys.JUMP_ELEV) speed * se * Phys.JUMP_GAIN else 0f
         c.z = 0f
-        c.vz = if (up > Phys.JUMP_MIN) up else 0f
+        c.vz = if (up > Phys.JUMP_MIN) up.coerceAtMost(Phys.JUMP_MAX) else 0f
         if (visual) sounds += Sound(Sound.CUE, (0.35f + speed / 8f).coerceAtMost(1f))
     }
 

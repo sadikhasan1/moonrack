@@ -31,7 +31,8 @@ when someone plays a good shot.
 ## The table
 
 - **Real cue-ball control.** Top, back and side spin, set on a large cue-ball dial. Raise the
-  butt of the cue to bend the ball round a blocker.
+  butt of the cue to bend the ball round a blocker, or raise it further and hit firmly to jump
+  clean over one.
 - **Drag to aim, slide to shoot.** Aim by dragging on the table, trim it with the fine-aim
   wheel, then pull the power bar and let go. The aiming guide shortens on thin cuts, so hard
   shots stay hard.
@@ -91,7 +92,7 @@ wrap, accent colour and inlay.
 
 ## Install
 
-1. Download `Moonrack-1.0.apk` from the [latest release](../../releases/latest).
+1. Download the APK from the [latest release](../../releases/latest).
 2. Open it on your phone. Android will ask you to allow installs from your browser or file
    manager; allow it once.
 

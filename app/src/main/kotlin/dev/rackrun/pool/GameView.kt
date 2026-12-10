@@ -145,6 +145,8 @@ class GameView(private val act: Activity) : View(act) {
     private val fan = Trace()
     private val fanPts = Array(FAN_N) { FloatArray(400) }
     private val fanN = IntArray(FAN_N)
+    private val fanEven = Array(FAN_N) { FloatArray(FAN_PTS * 2) }
+    private val lineEven = FloatArray(FAN_PTS * 2)
     /** Computer against computer: both seats are played by roster profiles and the user only watches. */
     private var watch = false
     /** On the opponents screen: 0 picks the user's opponent, 1 or 2 picks that seat of a watched match. */
@@ -1686,6 +1688,18 @@ class GameView(private val act: Activity) : View(act) {
         val third = (w - 3f * u) / 3f
         btn(x + w + 2f * u, y, 28f * u, h, oppName(store.watchA).substringAfterLast(' ') + " v " + oppName(store.watchB).substringAfterLast(' '), K_CHIP) { openOpponents(1) }
         y += h + 2.5f * u
+        if (!localBuild) {
+            // who made it, and where to find them, in small print under the cue panel: only in the public build
+            val cx = max(il + 102f * u, vw - ir - 84f * u)
+            val cw = vw - ir - 6f * u - cx
+            if (cw >= 46f * u) {
+                // three round shortcuts: the photo is the website, then GitHub and LinkedIn
+                for (k in 0..2) {
+                    val url = arrayOf(MAKER_SITE, MAKER_GITHUB, MAKER_LINKEDIN)[k]
+                    btn(makerX(cx, cw, k) - 3.4f * u, 92.2f * u, 6.8f * u, 7.6f * u, "", K_GHOST) { openLink(url) }
+                }
+            }
+        }
         val q = (w + 30f * u - 4.5f * u) / 4f
         btn(x, y, q, h, "Practice") { watch = false; startGame(Mode.PRACTICE) }
         btn(x + (q + 1.5f * u), y, q, h, "Replays") { loadSavedList(); screen = Screen.REPLAYS }
@@ -2547,6 +2561,53 @@ class GameView(private val act: Activity) : View(act) {
         p.shader = null
     }
 
+    /** Opens a web page in the phone's browser; the game itself never goes online. */
+    private fun openLink(url: String) {
+        try {
+            act.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+        } catch (e: Exception) {
+            toast("No browser to open the link")
+        }
+    }
+
+    private var makerPhoto: Bitmap? = null
+    private val makerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    /** Centre of the [k]th maker shortcut, counted from the left, in a cue panel at [cx] of width [cw]. */
+    private fun makerX(cx: Float, cw: Float, k: Int) = cx + cw - 3.4f * u - (2 - k) * 6.8f * u
+
+    /** A quiet credit in the corner: who made the game, and three small shortcuts: their photo (the website), GitHub and LinkedIn. */
+    private fun drawMaker(c: Canvas, cx: Float, cw: Float) {
+        val r = 2.3f * u
+        val cy = 96f * u
+        txt(c, "by $MAKER_NAME", makerX(cx, cw, 0) - r - 2f * u, cy, 2.3f * u, Pal.DIM, Paint.Align.RIGHT, false)
+        val bmp = makerPhoto ?: android.graphics.BitmapFactory.decodeResource(resources, R.drawable.maker).also { makerPhoto = it }
+        if (bmp != null) {
+            val x = makerX(cx, cw, 0)
+            val m = android.graphics.Matrix()
+            val k = 2f * r / bmp.width
+            m.setScale(k, k)
+            m.postTranslate(x - r, cy - r)
+            makerPaint.shader = android.graphics.BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).also { it.setLocalMatrix(m) }
+            c.drawCircle(x, cy, r, makerPaint)
+            stroke(Pal.GOLD, 0.22f * u)
+            c.drawCircle(x, cy, r, p)
+        }
+        val gh = makerGithub ?: resources.getDrawable(R.drawable.ic_github, null).also { makerGithub = it }
+        val gx = makerX(cx, cw, 1)
+        gh.setBounds((gx - r).roundToInt(), (cy - r).roundToInt(), (gx + r).roundToInt(), (cy + r).roundToInt())
+        gh.alpha = 210
+        gh.draw(c)
+        val li = makerLinkedin ?: resources.getDrawable(R.drawable.ic_linkedin, null).also { makerLinkedin = it }
+        val lx = makerX(cx, cw, 2)
+        val h = r * 0.92f
+        li.setBounds((lx - h).roundToInt(), (cy - h).roundToInt(), (lx + h).roundToInt(), (cy + h).roundToInt())
+        li.draw(c)
+    }
+
+    private var makerGithub: android.graphics.drawable.Drawable? = null
+    private var makerLinkedin: android.graphics.drawable.Drawable? = null
+
     private fun drawMenu(c: Canvas) {
         drawBackdrop(c)
         val x = il + 10f * u
@@ -2574,6 +2635,7 @@ class GameView(private val act: Activity) : View(act) {
         }
         txt(c, "VS ALL OPPONENTS", cx + 4f * u, 76f * u, 2.8f * u, Pal.DIM)
         txt(c, "${store.wins} won   ${store.losses} lost", cx + 4f * u, 82.5f * u, 4.4f * u, Pal.TEXT, maxW = cw - 50f * u)
+        if (!localBuild && cw >= 46f * u) drawMaker(c, cx, cw)
         val size = (13f * u).roundToInt()
         if (menuSkin?.size != size) {
             menuSkin = BallSkin(size)
@@ -2828,7 +2890,32 @@ class GameView(private val act: Activity) : View(act) {
         }
     }
 
-    /** The aiming guide. It is traced with the real physics at the power being pulled (half power while aiming). */
+    /** Spreads the [n] points of [src] (x, y pairs) evenly along their path into the [FAN_PTS] points of [dst]. */
+    private fun resample(src: FloatArray, n: Int, dst: FloatArray) {
+        if (n < 2) return
+        var total = 0f
+        for (i in 1 until n) total += hypot(src[i * 2] - src[i * 2 - 2], src[i * 2 + 1] - src[i * 2 - 1])
+        var seg = 1
+        var before = 0f
+        var segLen = hypot(src[2] - src[0], src[3] - src[1])
+        for (j in 0 until FAN_PTS) {
+            val want = total * j / (FAN_PTS - 1)
+            while (seg < n - 1 && before + segLen < want) {
+                before += segLen
+                seg++
+                segLen = hypot(src[seg * 2] - src[seg * 2 - 2], src[seg * 2 + 1] - src[seg * 2 - 1])
+            }
+            val t = if (segLen > 0f) ((want - before) / segLen).coerceIn(0f, 1f) else 0f
+            dst[j * 2] = src[seg * 2 - 2] + (src[seg * 2] - src[seg * 2 - 2]) * t
+            dst[j * 2 + 1] = src[seg * 2 - 1] + (src[seg * 2 + 1] - src[seg * 2 - 1]) * t
+        }
+    }
+
+    /**
+     * The aiming guide. It is traced with the real physics at the power being pulled (half power while aiming).
+     * With the cue raised, for a curve or a jump, the path is a glow that fades as it goes; the contact
+     * is marked, but the lines leading away from it are faint and fade out.
+     */
     private fun drawGuide(c: Canvas, r: Float) {
         val cb = world.balls[0]
         if (cb.potted) return
@@ -2842,6 +2929,13 @@ class GameView(private val act: Activity) : View(act) {
         val gy = oy + trace.gy * sc
         val legal = trace.hitBall < 0 || game.isLegalTarget(world, trace.hitBall)
         val w = max(2f, r * 0.17f)
+        val short = ai == null && elev > 0.04f
+        // With the cue raised the guide runs the whole way but fades as it goes, and there is no ghost
+        // ball or object-ball line: the outcome is left to the player's eye.
+        val fx = ox + cb.x * sc
+        val fy = oy + cb.y * sc
+        var fadeR = 0.3f * sc
+        for (i in 0 until trace.n) fadeR = max(fadeR, hypot(ox + trace.pts[i * 2] * sc - fx, oy + trace.pts[i * 2 + 1] * sc - fy))
         // With the cue raised the path depends on how hard the ball is hit. The whole range from a soft
         // hit to a full one is shown as a beam of light: brightest through the middle, fading to the edges.
         if (ai == null && elev > 0.04f) {
@@ -2850,33 +2944,80 @@ class GameView(private val act: Activity) : View(act) {
                 world.trace(angle, speedFrac(pw) * cue.maxSpeed(), spinX * cue.maxOffset(), spinY * cue.maxOffset(), elev, 0f, fan)
                 fanN[k] = fan.n
                 System.arraycopy(fan.pts, 0, fanPts[k], 0, fan.n * 2)
+                for (i in 0 until fan.n) fadeR = max(fadeR, hypot(ox + fan.pts[i * 2] * sc - fx, oy + fan.pts[i * 2 + 1] * sc - fy))
             }
             p.style = Paint.Style.FILL
-            val mid = (FAN_N - 2) / 2f
-            for (k in 0 until FAN_N - 1) {
+            p.shader = RadialGradient(fx, fy, fadeR, intArrayOf(0xFFFFF4C8.toInt(), 0xFFFFF4C8.toInt(), 0x30FFF4C8), floatArrayOf(0f, 0.15f, 1f), Shader.TileMode.CLAMP)
+            // Each traced path is evened out to the same number of points, and the gaps between
+            // neighbours are filled with thin in-between strips, so the beam shades smoothly.
+            for (k in 0 until FAN_N) resample(fanPts[k], fanN[k], fanEven[k])
+            val mid = (FAN_N - 1) / 2f
+            val total = (FAN_N - 1) * FAN_SUB
+            for (j in 0 until total) {
+                val k = j / FAN_SUB
                 if (fanN[k] < 2 || fanN[k + 1] < 2) continue
-                val d = (k - mid) / (FAN_N * 0.24f)
-                p.color = Color.argb((16f + 120f * exp(-d * d)).toInt(), 255, 244, 200)
+                val t0 = (j % FAN_SUB).toFloat() / FAN_SUB
+                val t1 = t0 + 1f / FAN_SUB
+                val d = (k + (t0 + t1) / 2f - mid) / (FAN_N * 0.24f)
+                // no floor to the brightness: the light dies away to nothing at the edges, with no outline
+                p.color = Color.argb((104f * exp(-d * d)).toInt(), 255, 244, 200)
+                val a = fanEven[k]
+                val b = fanEven[k + 1]
                 guidePath.rewind()
-                val a = fanPts[k]
-                val b = fanPts[k + 1]
-                guidePath.moveTo(ox + a[0] * sc, oy + a[1] * sc)
-                for (i in 1 until fanN[k]) guidePath.lineTo(ox + a[i * 2] * sc, oy + a[i * 2 + 1] * sc)
-                for (i in fanN[k + 1] - 1 downTo 0) guidePath.lineTo(ox + b[i * 2] * sc, oy + b[i * 2 + 1] * sc)
+                for (i in 0 until FAN_PTS) {
+                    val x = ox + (a[i * 2] + (b[i * 2] - a[i * 2]) * t0) * sc
+                    val y = oy + (a[i * 2 + 1] + (b[i * 2 + 1] - a[i * 2 + 1]) * t0) * sc
+                    if (i == 0) guidePath.moveTo(x, y) else guidePath.lineTo(x, y)
+                }
+                for (i in FAN_PTS - 1 downTo 0) {
+                    guidePath.lineTo(ox + (a[i * 2] + (b[i * 2] - a[i * 2]) * t1) * sc, oy + (a[i * 2 + 1] + (b[i * 2 + 1] - a[i * 2 + 1]) * t1) * sc)
+                }
                 guidePath.close()
                 c.drawPath(guidePath, p)
             }
+            p.shader = null
         }
         stroke(0xE6FFFFFF.toInt(), w)
+        if (short) p.shader = RadialGradient(fx, fy, fadeR, intArrayOf(Color.WHITE, Color.WHITE, 0x38FFFFFF), floatArrayOf(0f, 0.15f, 1f), Shader.TileMode.CLAMP)
         p.strokeCap = Paint.Cap.ROUND
         p.strokeJoin = Paint.Join.ROUND
         guidePath.rewind()
-        for (i in 0 until trace.n) {
-            val x = ox + trace.pts[i * 2] * sc
-            val y = oy + trace.pts[i * 2 + 1] * sc
-            if (i == 0) guidePath.moveTo(x, y) else guidePath.lineTo(x, y)
+        if (short && trace.n > 2) {
+            // a curved path is drawn as one smooth curve through evenly spaced points, not a chain of short straights
+            resample(trace.pts, trace.n, lineEven)
+            guidePath.moveTo(ox + lineEven[0] * sc, oy + lineEven[1] * sc)
+            for (i in 1 until FAN_PTS - 1) {
+                val x = ox + lineEven[i * 2] * sc
+                val y = oy + lineEven[i * 2 + 1] * sc
+                val nx = ox + lineEven[i * 2 + 2] * sc
+                val ny = oy + lineEven[i * 2 + 3] * sc
+                guidePath.quadTo(x, y, (x + nx) / 2f, (y + ny) / 2f)
+            }
+            guidePath.lineTo(ox + lineEven[FAN_PTS * 2 - 2] * sc, oy + lineEven[FAN_PTS * 2 - 1] * sc)
+        } else {
+            for (i in 0 until trace.n) {
+                val x = ox + trace.pts[i * 2] * sc
+                val y = oy + trace.pts[i * 2 + 1] * sc
+                if (i == 0) guidePath.moveTo(x, y) else guidePath.lineTo(x, y)
+            }
+        }
+        if (short) {
+            // a glow: the same curve laid down in wide, faint layers that narrow towards the bright core,
+            // like a strip of light lying on the cloth
+            val core = p.shader
+            p.shader = RadialGradient(fx, fy, fadeR, intArrayOf(0xFFFFF4C8.toInt(), 0xFFFFF4C8.toInt(), 0x30FFF4C8), floatArrayOf(0f, 0.15f, 1f), Shader.TileMode.CLAMP)
+            for (i in GLOW_N downTo 1) {
+                val t = i.toFloat() / GLOW_N
+                p.strokeWidth = w * (1f + 13f * t * t)
+                p.alpha = (9f + 22f * (1f - t)).toInt()
+                c.drawPath(guidePath, p)
+            }
+            p.shader = core
+            p.alpha = 255
+            p.strokeWidth = w
         }
         c.drawPath(guidePath, p)
+        p.shader = null
         val wild = wildness(power)
         if (wild > 0f) {
             // over 100%: the red wedge is how far off line the cue ball may start
@@ -2892,7 +3033,9 @@ class GameView(private val act: Activity) : View(act) {
             guidePath.close()
             c.drawPath(guidePath, p)
         }
-        stroke(if (legal) 0xF0FFFFFF.toInt() else Pal.RED, w)
+        // With the cue raised the contact is still marked, but quietly, and the two lines that lead
+        // away from it fade out along their length.
+        stroke(if (!legal) Pal.RED else if (short) 0x9CFFFFFF.toInt() else 0xF0FFFFFF.toInt(), w)
         c.drawCircle(gx, gy, r - w * 0.5f, p)
         if (trace.hitBall < 0) return
         if (!legal) {
@@ -2905,9 +3048,16 @@ class GameView(private val act: Activity) : View(act) {
         val by = oy + b.y * sc
         val l = len * sc * cutFullness()
         stroke(0xE6FFFFFF.toInt(), w)
+        if (short) p.shader = LinearGradient(bx + trace.nx * r, by + trace.ny * r, bx + trace.nx * (r + l), by + trace.ny * (r + l), 0x90FFFFFF.toInt(), 0x00FFFFFF, Shader.TileMode.CLAMP)
         c.drawLine(bx + trace.nx * r, by + trace.ny * r, bx + trace.nx * (r + l), by + trace.ny * (r + l), p)
+        p.shader = null
         if (trace.an > 1) {
             stroke(0xB0FFFFFF.toInt(), w)
+            if (short) {
+                val ex = ox + trace.after[trace.an * 2 - 2] * sc
+                val ey = oy + trace.after[trace.an * 2 - 1] * sc
+                if (hypot(ex - gx, ey - gy) > 1f) p.shader = LinearGradient(gx, gy, ex, ey, 0x78FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+            }
             guidePath.rewind()
             for (i in 0 until trace.an) {
                 val x = ox + trace.after[i * 2] * sc
@@ -2915,6 +3065,7 @@ class GameView(private val act: Activity) : View(act) {
                 if (i == 0) guidePath.moveTo(x, y) else guidePath.lineTo(x, y)
             }
             c.drawPath(guidePath, p)
+            p.shader = null
         }
     }
 
@@ -3351,6 +3502,10 @@ class GameView(private val act: Activity) : View(act) {
         const val T_SPIN = 6
         const val T_ELEV = 7
         const val MAX_ELEV = 0.87f
+        const val MAKER_NAME = "Sadik Hasan"
+        const val MAKER_GITHUB = "https://github.com/sadikhasan1"
+        const val MAKER_LINKEDIN = "https://www.linkedin.com/in/sadik-hasan/"
+        const val MAKER_SITE = "https://sadikhasan.com"
         const val MAX_SAVED = 20
         /**
          * Thickness of the cue on the table, set to a real cue's proportions against the ball: a 13 mm tip
@@ -3367,6 +3522,11 @@ class GameView(private val act: Activity) : View(act) {
         const val LAG_SWING = 4.6f
         /** How many speeds, soft to full, are traced to build the raised-cue beam. */
         const val FAN_N = 11
+        /** Points each beam path is evened out to, and in-between strips drawn per pair of paths. */
+        const val FAN_PTS = 48
+        const val FAN_SUB = 5
+        /** Layers in the glow round a raised-cue guide line. */
+        const val GLOW_N = 9
         const val STRIKE_TIME = 0.09f
         const val OUT_HOLD = 0.5f
         const val LONG_PRESS = 1000L
