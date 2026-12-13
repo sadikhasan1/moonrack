@@ -46,6 +46,13 @@ when someone plays a good shot.
   <img src="docs/curve.png" alt="A curve shot with the cue raised">
 </p>
 
+Keep one finger on the power bar and use another to trim the aim, the spin or the cue's angle,
+and watch the path change before you let go.
+
+<p align="center">
+  <img src="docs/adjust.png" alt="Changing spin and cue angle while the power is held">
+</p>
+
 ## Opponents
 
 <p align="center">

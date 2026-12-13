@@ -2358,12 +2358,18 @@ class GameView(private val act: Activity) : View(act) {
                 sideId = id
                 setSpin(x, y, spinLimit())
             }
-        } else if (x > wheelRect.left - 2f * u) {
+        } else if (onWheel(x)) {
             sideMode = T_WHEEL
             sideId = id
             sideLastY = y
         }
     }
+
+    /**
+     * The fine-aim bar is drawn slim, but it answers to a touch anywhere from the outer edge of the
+     * table's rail to the right end of the screen, the rack of potted balls included.
+     */
+    private fun onWheel(x: Float): Boolean = x > ox + (Table.W + TableArt.RAIL) * sc
 
     private fun gameDown(x: Float, y: Float) {
         if (paused) {
@@ -2403,7 +2409,7 @@ class GameView(private val act: Activity) : View(act) {
                 touchMode = T_POWER
                 power = 0f
             }
-            x > wheelRect.left - 2f * u -> touchMode = T_WHEEL
+            onWheel(x) -> touchMode = T_WHEEL
             game.ballInHand && hypot(x - cx, y - cy) < max(2.4f * Table.R * sc, 5f * u) -> touchMode = T_CUE
             else -> {
                 if (game.needsCall(world)) {

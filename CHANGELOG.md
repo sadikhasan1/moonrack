@@ -6,6 +6,8 @@
   can turn the fine-aim bar, tap the spin ball to open the spin panel, and there move the spin or
   raise the cue. The guide follows live, which matters most on curve shots, where the path bends
   differently at each power. The fine-aim bar and the spin ball glow softly while power is held.
+- **A bigger target for fine aim.** The bar looks as slim as before, but it now answers to a
+  drag anywhere to the right of the table, the rack of potted balls included.
 - **Tap to aim.** The first tap on the table in a turn points the cue at that spot. Later taps in
   the same turn are ignored, so a stray touch cannot throw the aim; dragging works as before.
 - **The cue's angle in the corner.** A small side view of the cue sits beside the spin ball and
