@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3
+
+- **Adjust the shot while the power is held.** With one finger on the power bar, a second finger
+  can turn the fine-aim bar, tap the spin ball to open the spin panel, and there move the spin or
+  raise the cue. The guide follows live, which matters most on curve shots, where the path bends
+  differently at each power. The fine-aim bar and the spin ball glow softly while power is held.
+- **Tap to aim.** The first tap on the table in a turn points the cue at that spot. Later taps in
+  the same turn are ignored, so a stray touch cannot throw the aim; dragging works as before.
+- **The cue's angle in the corner.** A small side view of the cue sits beside the spin ball and
+  tilts as the cue is raised. It replaces the gold ring round the ball.
+- **The computer's spin and cue angle are shown in the same corner** on its turn, in place of the
+  card that used to appear beside the table.
+- **The computer is a little more human.**
+  - Its pace and spin come out slightly off the plan, so the cue ball finishes near the intended
+    spot and not exactly on it. This never costs it the pot.
+  - A bank, combination or curve shot carries a small chance of not coming off: the ball just
+    stays out, or the cue ball is hit a touch too hard, too soft or with the wrong spin. It is
+    rare, and happens at most once per player in a frame. Plain pots are unaffected.
+
 ## 1.2
 
 - **Table speed.** A new slider in Settings, under the cloth colour, from "Slow · grippy" to

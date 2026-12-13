@@ -249,7 +249,7 @@ class CoreTest {
             val g = EightBall(Mode.VS_AI, false); g.breakShot = false; g.ballInHand = false; g.kitchen = false
             g.groups[0] = Group.SOLIDS; g.groups[1] = Group.STRIPES
             val prof = byName("Ebron Rayas")
-            val s = Ai.think(w, g, prof.cue, prof, Random(seed))
+            val s = Ai.think(w, g, prof.cue, prof, Random(seed), slips = false, touch = false)
             w.log.reset(); w.strike(s.angle, s.speedFrac * prof.cue.maxSpeed(), s.side, s.top, s.elev); run(w)
             if (w.balls[3].potted && !w.balls[0].potted && w.log.cushionHits > 0) banked++
         }
@@ -267,7 +267,7 @@ class CoreTest {
             val g = EightBall(Mode.VS_AI, false); g.breakShot = false; g.ballInHand = false; g.kitchen = false
             g.groups[0] = Group.SOLIDS; g.groups[1] = Group.STRIPES
             val prof = byName("Ebron Rayas")
-            val s = Ai.think(w, g, prof.cue, prof, Random(k + 1))
+            val s = Ai.think(w, g, prof.cue, prof, Random(k + 1), slips = false, touch = false)
             if (s.elev > 0f) tried++
             w.log.reset(); w.strike(s.angle, s.speedFrac * prof.cue.maxSpeed(), s.side, s.top, s.elev); run(w)
             if (s.elev > 0f && w.balls[1].potted && !w.balls[0].potted && w.log.firstHit == 1) potted++
@@ -310,6 +310,114 @@ class CoreTest {
         }
         assertEquals(AiProfile.ROSTER.count { it.origin.isNotEmpty() }, n)
         println("names file: $n players, all 60 to 70 percent like their source names")
+    }
+
+    /**
+     * Hard shots sometimes go wrong, but rarely: over whole frames, a slip must cost the player a
+     * pot on no more than about two shots in a hundred, and at most once in a frame.
+     */
+    @Test fun hardShotsSlipOnlyNowAndThen() {
+        var shots = 0; var hard = 0; var slipped = 0; var lost = 0; var frames = 0
+        for (name in listOf("Ebron Rayas", "Ronan O'Solliman", "Marc Selwin", "Aleck Hoggens")) {
+            val prof = byName(name)
+            for (seed in 1..6) {
+                val rng = Random(seed * 31 + name.length)
+                val w = World(false); w.rack(rng)
+                val g = EightBall(Mode.VS_AI, false)
+                val done = BooleanArray(2)
+                frames++
+                var n = 0
+                while (g.winner < 0 && n++ < 300) {
+                    if (w.balls[0].potted) g.placeCueDefault(w)
+                    val wasBreak = g.breakShot
+                    val who = g.current.coerceIn(0, 1)
+                    val seedOf = rng.nextLong()
+                    val before = w.copy()
+                    val s = Ai.think(w, g, prof.cue, prof, Random(seedOf), !done[who])
+                    if (s.slipped) {
+                        assertFalse("a second slip in the same frame", done[who])
+                        done[who] = true
+                        slipped++
+                        // the same shot without the slip: did it pot, where the slipped one does not?
+                        val c = Ai.think(before, g, prof.cue, prof, Random(seedOf), false)
+                        val a = before.copy(); val b = before.copy()
+                        for ((x, t) in listOf(a to c, b to s)) {
+                            if (t.place && g.canPlace(x, t.cueX, t.cueY)) { x.balls[0].x = t.cueX; x.balls[0].y = t.cueY }
+                            x.log.reset(); x.strike(t.angle, t.speedFrac * prof.cue.maxSpeed(), t.side, t.top, t.elev); run(x)
+                        }
+                        val cleanPot = (1..15).count { a.balls[it].potted } > (1..15).count { before.balls[it].potted } && !a.balls[0].potted
+                        val slipPot = (1..15).count { b.balls[it].potted } > (1..15).count { before.balls[it].potted } && !b.balls[0].potted
+                        if (cleanPot && !slipPot) lost++
+                    }
+                    if (s.place && g.canPlace(w, s.cueX, s.cueY)) { w.balls[0].x = s.cueX; w.balls[0].y = s.cueY }
+                    g.ballInHand = false
+                    w.log.reset(); w.strike(s.angle, s.speedFrac * prof.cue.maxSpeed(), s.side, s.top, s.elev); run(w)
+                    if (!wasBreak) { shots++; if (w.log.cushionHits > 0 && w.log.potted.any { it != 0 }) hard++ }
+                    g.resolve(w)
+                }
+            }
+        }
+        println("slips: $frames frames, $shots shots, $slipped slipped, $lost pots lost to a slip = %.2f%% of all shots".format(lost * 100f / shots))
+        assertTrue("a slip costs a pot too often: $lost of $shots shots", lost * 100f / shots <= 2f)
+    }
+
+    /**
+     * The computer's pace and spin are a little off the plan, which moves where the cue ball stops
+     * but must not cost the shot.
+     */
+    @Test fun touchMovesTheCueBallButKeepsThePot() {
+        var shots = 0; var lost = 0; var moved = 0; var n = 0; var sum = 0f; var far = 0f
+        for (name in listOf("Ebron Rayas", "Marc Selwin", "Milo Brandt")) {
+            val prof = byName(name)
+            for (seed in 1..4) {
+                val rng = Random(seed * 17 + name.length)
+                val w = World(false); w.rack(rng)
+                val g = EightBall(Mode.VS_AI, false)
+                var turns = 0
+                while (g.winner < 0 && turns++ < 300) {
+                    if (w.balls[0].potted) g.placeCueDefault(w)
+                    val wasBreak = g.breakShot
+                    val seedOf = rng.nextLong()
+                    val t = Ai.think(w, g, prof.cue, prof, Random(seedOf), slips = false, touch = true)
+                    if (!wasBreak) {
+                        val c = Ai.think(w, g, prof.cue, prof, Random(seedOf), slips = false, touch = false)
+                        val a = w.copy(); val b = w.copy()
+                        for ((x, sh) in listOf(a to c, b to t)) {
+                            if (sh.place && g.canPlace(x, sh.cueX, sh.cueY)) { x.balls[0].x = sh.cueX; x.balls[0].y = sh.cueY }
+                            x.log.reset(); x.strike(sh.angle, sh.speedFrac * prof.cue.maxSpeed(), sh.side, sh.top, sh.elev); run(x)
+                        }
+                        shots++
+                        if ((1..15).any { a.balls[it].potted && !b.balls[it].potted } || b.balls[0].potted && !a.balls[0].potted) lost++
+                        if (!a.balls[0].potted && !b.balls[0].potted) {
+                            val d = kotlin.math.hypot(a.balls[0].x - b.balls[0].x, a.balls[0].y - b.balls[0].y)
+                            n++; sum += d; if (d > far) far = d; if (d > 0.005f) moved++
+                        }
+                    }
+                    if (t.place && g.canPlace(w, t.cueX, t.cueY)) { w.balls[0].x = t.cueX; w.balls[0].y = t.cueY }
+                    g.ballInHand = false
+                    w.log.reset(); w.strike(t.angle, t.speedFrac * prof.cue.maxSpeed(), t.side, t.top, t.elev); run(w)
+                    g.resolve(w)
+                }
+            }
+        }
+        println("touch: $shots shots, $lost lost to touch, cue ball moved on $moved, mean shift %.1f cm, largest %.1f cm".format(sum / n * 100f, far * 100f))
+        assertEquals("touch cost a pot or the cue ball", 0, lost)
+        assertTrue("touch changes nothing", moved > shots / 2)
+        assertTrue("touch moves the cue ball too far on average", sum / n < 0.15f)
+    }
+
+    @Test fun aPlainPotNeverSlips() {
+        val prof = byName("Ebron Rayas")
+        for (seed in 1..40) {
+            val w = empty()
+            put(w, 0, 0.6f, 0.56f); put(w, 3, 1.5f, 0.56f)
+            val g = EightBall(Mode.VS_AI, false); g.breakShot = false; g.ballInHand = false; g.kitchen = false
+            g.groups[0] = Group.SOLIDS; g.groups[1] = Group.STRIPES
+            val a = Ai.think(w, g, prof.cue, prof, Random(seed), true)
+            val b = Ai.think(w, g, prof.cue, prof, Random(seed), false)
+            assertFalse(a.slipped)
+            assertTrue(a.angle == b.angle && a.speedFrac == b.speedFrac && a.side == b.side && a.top == b.top)
+        }
     }
 
     private fun styleStats(name: String): String {

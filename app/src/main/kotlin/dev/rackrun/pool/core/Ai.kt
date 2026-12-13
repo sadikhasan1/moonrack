@@ -24,6 +24,8 @@ class AiShot(
     val pocket: Int,
     /** Cue elevation in radians: raised with side for a curve shot. */
     val elev: Float = 0f,
+    /** True when this is a hard shot that the player did not quite get right: see [Ai.think]. */
+    val slipped: Boolean = false,
 )
 
 /**
@@ -40,7 +42,15 @@ object Ai {
     fun think(world: World, game: EightBall, cue: CueConfig, level: Int, rng: Random): AiShot =
         think(world, game, cue, AiProfile.generic(level), rng)
 
-    fun think(world: World, game: EightBall, cue: CueConfig, prof: AiProfile, rng: Random): AiShot {
+    /**
+     * With [slips], a bank, combination or curve shot carries a small chance of not coming off: the
+     * ball just misses, or the cue ball is hit a little too hard, too soft or with the wrong spin.
+     * Plain pots, safeties and the break are never touched.
+     *
+     * With [touch], the pace and the spin of every shot but the break come out a little off what was
+     * planned, as a person's do, so the cue ball finishes near the intended spot and not on it.
+     */
+    fun think(world: World, game: EightBall, cue: CueConfig, prof: AiProfile, rng: Random, slips: Boolean = true, touch: Boolean = true): AiShot {
         val level = prof.depth
         val base = world.copy()
         val cb = base.balls[0]
@@ -86,6 +96,8 @@ object Ai {
         cands.sortByDescending { it.score }
 
         var pick: AiShot? = null
+        // what kind of shot the pick is: 0 plain, 1 bank, 2 combination, 3 curve
+        var kind = 0
         var bestVal = -100f
         var potCand: Cand? = null
         var potSpeed = 0f
@@ -115,6 +127,7 @@ object Ai {
                 if (v > bestVal) {
                     bestVal = v
                     pick = shot(c, ang, p, top, game.ballInHand)
+                    kind = 0
                     potCand = c
                     potSpeed = speed
                     potTop = top
@@ -142,6 +155,7 @@ object Ai {
                     if (r.second + bonus > bestVal) {
                         bestVal = r.second + bonus
                         pick = r.first
+                        kind = if (combo) 2 else 1
                         potCand = null
                     }
                 }
@@ -156,6 +170,7 @@ object Ai {
                     if (v > bestVal) {
                         bestVal = v
                         pick = r.first
+                        kind = 3
                         potCand = null
                     }
                 }
@@ -175,6 +190,7 @@ object Ai {
                     if (v > bestVal) {
                         bestVal = v
                         pick = AiShot(ang, p, 0f, 0f, game.ballInHand, cb.x, cb.y, firstEightPocket(sim))
+                        kind = 0
                         potCand = null
                     }
                 }
@@ -183,12 +199,108 @@ object Ai {
             val pc = potCand
             if (pc != null && level == 2) pick = centre(base, pc, pick!!, potSpeed, potTop)
         }
-        if (pick == null || bestVal <= -3f && level > 0) pick = nearestBall(base, game, legal)
+        if (pick == null || bestVal <= -3f && level > 0) {
+            pick = nearestBall(base, game, legal)
+            kind = 0
+        }
 
-        val s = pick!!
+        var s = pick!!
         // The error is capped at two standard deviations, so a miss is a near miss and never a wild one.
         val noise = gaussian(rng).coerceIn(-2f, 2f) * prof.noiseDeg * 0.017453292f
-        return AiShot(s.angle + noise, s.speedFrac, s.side, s.top, s.place, s.cueX, s.cueY, s.pocket, s.elev)
+        var slipped = false
+        if (slips && kind > 0 && rng.nextFloat() < SLIP[kind]) {
+            val t = slip(base, cue, s, rng)
+            if (t != null) {
+                s = t
+                slipped = true
+            }
+        }
+        if (touch && !slipped) s = touched(base, cue, prof, s, s.angle + noise, rng)
+        return AiShot(s.angle + noise, s.speedFrac, s.side, s.top, s.place, s.cueX, s.cueY, s.pocket, s.elev, slipped)
+    }
+
+    /**
+     * The shot [s] with a human touch: the pace a few percent out and the tip not quite where it was
+     * meant to land, less so for the sharper players. It changes where the cue ball ends up, never
+     * whether the shot comes off: the result is played out along [angle], the line the shot will
+     * really be hit on, and if a ball no longer drops, the cue ball is lost or a different ball is
+     * struck first, the error is halved, and then given up.
+     */
+    private fun touched(base: World, cue: CueConfig, prof: AiProfile, s: AiShot, angle: Float, rng: Random): AiShot {
+        val k = ((prof.noiseDeg - 0.1f) / 0.65f).coerceIn(0f, 1f)
+        val sv = 0.02f + 0.04f * k
+        val ss = 0.05f + 0.07f * k
+        val mo = cue.maxOffset()
+        val gv = gaussian(rng).coerceIn(-2f, 2f)
+        val g1 = gaussian(rng).coerceIn(-2f, 2f)
+        val g2 = gaussian(rng).coerceIn(-2f, 2f)
+        val cx = if (s.place) s.cueX else base.balls[0].x
+        val cy = if (s.place) s.cueY else base.balls[0].y
+        val clean = simulate(base, cx, cy, angle, s.speedFrac * cue.maxSpeed(), s.top, s.side, s.elev)
+        for (scale in floatArrayOf(1f, 0.5f)) {
+            val p = (s.speedFrac * (1f + gv * sv * scale)).coerceIn(min(0.1f, s.speedFrac), max(1f, s.speedFrac))
+            var side = s.side + (abs(s.side) * ss + 0.012f * mo) * g1 * scale
+            var top = s.top + (abs(s.top) * ss + 0.012f * mo) * g2 * scale
+            val d = sqrt(side * side + top * top)
+            if (d > mo) {
+                side *= mo / d
+                top *= mo / d
+            }
+            val sim = simulate(base, cx, cy, angle, p * cue.maxSpeed(), top, side, s.elev)
+            if (sim.log.firstHit != clean.log.firstHit) continue
+            if (sim.balls[0].potted && !clean.balls[0].potted) continue
+            if ((1..15).any { clean.balls[it].potted && !sim.balls[it].potted }) continue
+            // nothing extra may drop either: an 8-ball or one of the other player's going in is not a matter of touch
+            if ((1..15).any { sim.balls[it].potted && !clean.balls[it].potted }) continue
+            return AiShot(s.angle, p, side, top, s.place, s.cueX, s.cueY, s.pocket, s.elev)
+        }
+        return s
+    }
+
+    /** The chance that a hard shot does not come off, by kind: plain pot, bank, combination, curve. */
+    private val SLIP = floatArrayOf(0f, 0.08f, 0.10f, 0.12f)
+
+    /**
+     * The shot [s] not quite as planned, in one of three ways: the aim a shade off, just enough for
+     * the ball to stay out; the pace too firm or too gentle; or the spin over- or underdone. Null if
+     * the planned shot pots nothing, since then there is nothing to get wrong.
+     */
+    private fun slip(base: World, cue: CueConfig, s: AiShot, rng: Random): AiShot? {
+        val cx = if (s.place) s.cueX else base.balls[0].x
+        val cy = if (s.place) s.cueY else base.balls[0].y
+        val speed = s.speedFrac * cue.maxSpeed()
+        val clean = simulate(base, cx, cy, s.angle, speed, s.top, s.side, s.elev)
+        val made = (1..15).filter { !base.balls[it].potted && clean.balls[it].potted }
+        if (made.isEmpty()) return null
+        var way = rng.nextInt(3)
+        if (way == 2 && s.side == 0f && s.top == 0f) way = 0
+        when (way) {
+            1 -> {
+                val f = if (rng.nextBoolean()) 0.82f + rng.nextFloat() * 0.08f else 1.12f + rng.nextFloat() * 0.1f
+                val p = (s.speedFrac * f).coerceIn(0.1f, max(1f, s.speedFrac))
+                return AiShot(s.angle, p, s.side, s.top, s.place, s.cueX, s.cueY, s.pocket, s.elev)
+            }
+            2 -> {
+                val f = if (rng.nextBoolean()) 0.4f + rng.nextFloat() * 0.2f else 1.4f + rng.nextFloat() * 0.2f
+                var side = s.side * f
+                var top = s.top * f
+                val d = sqrt(side * side + top * top)
+                if (d > cue.maxOffset()) {
+                    side *= cue.maxOffset() / d
+                    top *= cue.maxOffset() / d
+                }
+                return AiShot(s.angle, s.speedFrac, side, top, s.place, s.cueX, s.cueY, s.pocket, s.elev)
+            }
+        }
+        // the aim: the smallest step off line, to either side, at which the ball no longer drops
+        val step = 0.15f * 0.017453292f
+        val first = if (rng.nextBoolean()) 1f else -1f
+        for (k in 1..4) for (sign in floatArrayOf(first, -first)) {
+            val a = s.angle + sign * k * step
+            val sim = simulate(base, cx, cy, a, speed, s.top, s.side, s.elev)
+            if (made.none { sim.balls[it].potted }) return AiShot(a, s.speedFrac, s.side, s.top, s.place, s.cueX, s.cueY, s.pocket, s.elev)
+        }
+        return AiShot(s.angle + first * 4 * step, s.speedFrac, s.side, s.top, s.place, s.cueX, s.cueY, s.pocket, s.elev)
     }
 
     /** A bank or combination: ball [first] must leave in direction [wantDir] for [target] to drop in [pocket]. */

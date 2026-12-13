@@ -155,6 +155,9 @@ class GameView(private val act: Activity) : View(act) {
     private val opponent: AiProfile get() = AiProfile.ROSTER[if (watch) seatOpp(game.current) else store.opp]
     private val aiCue: CueConfig get() = opponent.cue
     private var aiThinkFor = 1f
+
+    /** For each player, whether a hard shot of theirs has already gone wrong in this frame. */
+    private val slipDone = BooleanArray(2)
     @Volatile private var aiShot: AiShot? = null
     private var aiToken = 0
     private var aiT = 0f
@@ -254,6 +257,21 @@ class GameView(private val act: Activity) : View(act) {
     // touch
     private var touchMode = 0
     private var downBtn: Btn? = null
+
+    /** The finger that started the touch, and a second one put down while the first holds the power bar. */
+    private var mainId = -1
+    private var sideId = -1
+    private var sideMode = 0
+    private var sideLastY = 0f
+
+    /** True once the first finger has lifted while another is still down: the rest of the touch is ignored. */
+    private var mainGone = false
+
+    /** True once a tap on the table has set the aim in this turn; only the first tap does. */
+    private var tapAimed = false
+
+    /** 0 to 1: how far the glow that marks the fine-aim bar and the spin ball has faded in. */
+    private var pullGlow = 0f
     private var downX = 0f
     private var downY = 0f
     private var lastY = 0f
@@ -954,6 +972,7 @@ class GameView(private val act: Activity) : View(act) {
         rackSound(lag < 0)
         game = EightBall(m, store.callPocket)
         if (m != Mode.PRACTICE) game.current = breaker
+        slipDone.fill(false)
         aiToken++
         paused = false
         spinOpen = false
@@ -993,6 +1012,7 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     private fun startTurn() {
+        tapAimed = false
         power = 0f
         spinX = 0f
         spinY = 0f
@@ -1010,10 +1030,18 @@ class GameView(private val act: Activity) : View(act) {
             aiThinkFor = prof.thinkMin + rng.nextFloat() * (prof.thinkMax - prof.thinkMin)
             if (store.timer > 0) aiThinkFor = min(aiThinkFor, timeLeft - 4f)
             aiThinkFor = max(0.8f, aiThinkFor)
+            // A hard shot can go slightly wrong, but for each player only once in a frame.
+            val who = g.current.coerceIn(0, 1)
+            val slips = !slipDone[who]
             thread(isDaemon = true) {
                 val r = Random(System.nanoTime())
-                val s = dramatic(Ai.think(snap, g, prof.cue, prof, r), prof, snap, g, r)
-                post { if (token == aiToken) aiShot = s }
+                val s = dramatic(Ai.think(snap, g, prof.cue, prof, r, slips), prof, snap, g, r)
+                post {
+                    if (token == aiToken) {
+                        aiShot = s
+                        if (s.slipped) slipDone[who] = true
+                    }
+                }
             }
         } else {
             phase = Phase.AIM
@@ -1099,7 +1127,7 @@ class GameView(private val act: Activity) : View(act) {
             if (hard.balls[0].potted) return s
             for (i in 1..15) if (plan.balls[i].potted != hard.balls[i].potted) return s
         }
-        return AiShot(s.angle, f, s.side, s.top, s.place, s.cueX, s.cueY, s.pocket, s.elev)
+        return AiShot(s.angle, f, s.side, s.top, s.place, s.cueX, s.cueY, s.pocket, s.elev, s.slipped)
     }
 
     private fun playOut(snap: World, s: AiShot, speed: Float): World {
@@ -1568,6 +1596,9 @@ class GameView(private val act: Activity) : View(act) {
             letAt = -1f
             letPlayed = true
         }
+        // the glow that shows what a second finger can reach while the power is held
+        val pulling = touchMode == T_POWER && !aiTurn && lag < 0 && phase == Phase.AIM
+        pullGlow = (pullGlow + (if (pulling) dt else -dt) / 0.2f).coerceIn(0f, 1f)
         outT += dt
         acc += dt
         var n = 0
@@ -2165,7 +2196,7 @@ class GameView(private val act: Activity) : View(act) {
             toast("Sound: " + soundName())
         }
         // no spin button, and so no click, while the computer plays and the icon is hidden
-        if (!aiTurn) btn(vw - ir - 12f * u, 1f * u, 11f * u, 11f * u, "", K_GHOST) {
+        if (!aiTurn) btn(vw - ir - 24f * u, 1f * u, 23f * u, 11f * u, "", K_GHOST) {
             if (phase == Phase.AIM) spinOpen = true
         }
     }
@@ -2187,9 +2218,48 @@ class GameView(private val act: Activity) : View(act) {
     // ------------------------------------------------------------------ touch
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        val x = e.x
-        val y = e.y
-        when (e.actionMasked) {
+        val action = e.actionMasked
+        if (mainGone) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) mainGone = false
+            if (action != MotionEvent.ACTION_DOWN) return true
+            mainGone = false
+        }
+        if (action == MotionEvent.ACTION_DOWN) {
+            mainId = e.getPointerId(0)
+            sideId = -1
+        }
+        // everything below follows the first finger, wherever it sits among the pointers
+        val mi = e.findPointerIndex(mainId).coerceAtLeast(0)
+        val x = e.getX(mi)
+        val y = e.getY(mi)
+        when (action) {
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val i = e.actionIndex
+                if (sideId < 0 && touchMode == T_POWER && screen == Screen.GAME && phase == Phase.AIM && !aiTurn && lag < 0 && !paused && replay < 0) {
+                    sideDown(e.getPointerId(i), e.getX(i), e.getY(i))
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val id = e.getPointerId(e.actionIndex)
+                if (id == sideId) {
+                    sideId = -1
+                } else if (id == mainId) {
+                    // the first finger has gone: that ends the touch, whatever else is still down
+                    val b = downBtn
+                    if (touchMode == T_BTN && b != null && b.r.contains(x, y)) {
+                        sfx.click()
+                        b.on()
+                    } else if (screen == Screen.GAME) {
+                        gameUp(x, y)
+                    }
+                    if (touchMode == T_CLOTH) store.save()
+                    touchMode = 0
+                    downBtn = null
+                    pressIdx = -1
+                    sideId = -1
+                    mainGone = true
+                }
+            }
             MotionEvent.ACTION_DOWN -> {
                 downX = x
                 downY = y
@@ -2227,6 +2297,20 @@ class GameView(private val act: Activity) : View(act) {
                 if (screen == Screen.GAME) gameMove(x, y)
                 if (touchMode == T_CLOTH) setCloth(x)
                 lastY = y
+                val si = if (sideId >= 0) e.findPointerIndex(sideId) else -1
+                if (si >= 0 && touchMode == T_POWER) {
+                    val qx = e.getX(si)
+                    val qy = e.getY(si)
+                    when (sideMode) {
+                        T_WHEEL -> {
+                            angle += (qy - sideLastY) / u * 0.0012f
+                            wheelOff += qy - sideLastY
+                            sideLastY = qy
+                        }
+                        T_SPIN -> setSpin(qx, qy, spinLimit())
+                        T_ELEV -> setElev(qx, qy)
+                    }
+                }
             }
             MotionEvent.ACTION_UP -> {
                 val b = downBtn
@@ -2240,15 +2324,45 @@ class GameView(private val act: Activity) : View(act) {
                 touchMode = 0
                 downBtn = null
                 pressIdx = -1
+                sideId = -1
             }
             MotionEvent.ACTION_CANCEL -> {
                 pressIdx = -1
+                sideId = -1
                 if (touchMode == T_POWER) power = 0f
                 touchMode = 0
                 downBtn = null
             }
         }
         return true
+    }
+
+    /**
+     * A second finger, put down while the first holds the power bar. It can turn the fine-aim bar,
+     * open or close the spin panel by its ball in the corner, and in the panel move the spin or raise
+     * the cue. The table is left alone, so a stray touch cannot throw the aim.
+     */
+    private fun sideDown(id: Int, x: Float, y: Float) {
+        if (x > vw - ir - 24f * u && y < 12.5f * u) {
+            spinOpen = !spinOpen
+            sfx.click()
+            return
+        }
+        if (spinOpen) {
+            if (onElevCue(x, y)) {
+                sideMode = T_ELEV
+                sideId = id
+                setElev(x, y)
+            } else if (hypot(x - spinCx(), y - spinCy()) <= spinR() * 1.15f) {
+                sideMode = T_SPIN
+                sideId = id
+                setSpin(x, y, spinLimit())
+            }
+        } else if (x > wheelRect.left - 2f * u) {
+            sideMode = T_WHEEL
+            sideId = id
+            sideLastY = y
+        }
     }
 
     private fun gameDown(x: Float, y: Float) {
@@ -2340,8 +2454,17 @@ class GameView(private val act: Activity) : View(act) {
 
     private fun gameUp(x: Float, y: Float) {
         when (touchMode) {
-            T_POWER -> if (power > 0.03f) shoot() else power = 0f
+            T_POWER -> if (power > 0.03f) {
+                spinOpen = false
+                shoot()
+            } else power = 0f
             T_CUE -> aimAtNearest()
+            // the first tap on the table in a turn points the cue at it; later taps are left alone
+            T_AIM -> if (!moved && !tapAimed && phase == Phase.AIM) {
+                val c = world.balls[0]
+                angle = atan2(y - (oy + c.y * sc), x - (ox + c.x * sc))
+                tapAimed = true
+            }
         }
     }
 
@@ -2366,35 +2489,6 @@ class GameView(private val act: Activity) : View(act) {
         c.restore()
         val deg = Math.toDegrees(e.toDouble()).roundToInt()
         if (deg > 0) txt(c, "$deg°", cx - w * 0.3f, y - 6.8f * u, 2.3f * u, Pal.GOLD, Paint.Align.CENTER)
-    }
-
-    private fun drawBotStrike(c: Canvas) {
-        val l = colL()
-        val rgt = colR()
-        val cx = (l + rgt) / 2
-        val cy = vh * 0.5f
-        val w = rgt - l
-        panel(c, l, cy - 16f * u, rgt, cy + 16.5f * u, 2f * u, 0xF214201B.toInt())
-        val br = min(5.5f * u, w / 2 - 2f * u)
-        val by = cy - 8.5f * u
-        fill(Pal.IVORY)
-        c.drawCircle(cx, by, br, p)
-        stroke(0x50000000, 0.25f * u)
-        c.drawLine(cx - br, by, cx + br, by, p)
-        c.drawLine(cx, by - br, cx, by + br, p)
-        fill(Pal.RED)
-        c.drawCircle(cx + spinX * br * 0.78f, by - spinY * br * 0.78f, 1.1f * u, p)
-        val spin = when {
-            abs(spinX) < 0.08f && abs(spinY) < 0.08f -> "Centre ball"
-            else -> listOfNotNull(
-                if (spinY > 0.08f) "top" else if (spinY < -0.08f) "bottom" else null,
-                if (spinX > 0.08f) "right" else if (spinX < -0.08f) "left" else null,
-            ).joinToString(" ").replaceFirstChar { it.uppercase() } + " spin"
-        }
-        val e = if (phase == Phase.STRIKE) pElev else elev
-        val deg = Math.toDegrees(e.toDouble()).roundToInt()
-        txt(c, spin, cx, cy + 1.5f * u, 2.2f * u, Pal.TEXT, Paint.Align.CENTER, maxW = w - 2f * u)
-        drawCueSide(c, shooterCue, cx, cy + 13.5f * u, w, e)
     }
 
     private fun colL(): Float = ox + (Table.W + TableArt.RAIL) * sc + 0.8f * u
@@ -2892,8 +2986,6 @@ class GameView(private val act: Activity) : View(act) {
         drawHud(c)
         drawPowerBar(c, human)
         drawWheel(c, human)
-        // the computer's shot: where it strikes the cue ball, how far the cue is raised, and how hard
-        if (!human && !paused && replay < 0 && lag < 0 && (phase == Phase.AI_AIM || phase == Phase.STRIKE)) drawBotStrike(c)
 
         if (paused) {
             fill(0xC4060A08.toInt())
@@ -3217,24 +3309,41 @@ class GameView(private val act: Activity) : View(act) {
         iconPath.close()
         c.drawPath(iconPath, p)
 
-        // spin button: not while the computer plays or in a replay, where the card beside the table shows the same
-        if (!aiTurn && replay < 0) {
-            val sx = vw - ir - 6.5f * u
+        // The spin ball and the cue from the side. On the player's turn it is a button; on the computer's
+        // it shows where the cue ball is being struck and how far the cue is raised.
+        if (replay < 0) {
+            // the ball sits a little in from the corner, with the side view of the cue on its right
+            val sx = vw - ir - 18.5f * u
             val sy = 6.5f * u
+            if (pullGlow > 0f) {
+                // a soft light round the ball while the power is held: it can be reached with another finger
+                val g = pullGlow * (0.85f + 0.15f * sin(clock * 2.6f))
+                for (k in GLOW_N downTo 1) {
+                    stroke(Pal.alpha(Pal.GOLD, (g * 26f * (1f - (k - 1f) / GLOW_N)).toInt()), k * 0.42f * u)
+                    c.drawCircle(sx, sy, 4.6f * u, p)
+                }
+            }
+            // the cue from the side, at the angle it is held, coming in to the ball from the right
+            if (lag < 0) {
+                c.save()
+                c.clipRect(sx + 4.9f * u, 0.8f * u, vw - ir - 0.8f * u, 11.6f * u)
+                // the computer's cue comes back down as it goes through the ball, so the planned angle is kept on show
+                val e = if (aiTurn && phase == Phase.STRIKE) pElev else elev
+                val lift = e > 0.005f
+                CueArt.draw(c, woodCue, sx + 5.3f * u, sy + 2.6f * u, -e, 10.5f * u, if (lift) 255 else 170, 3.2f)
+                c.restore()
+            }
             fill(Pal.IVORY)
             c.drawCircle(sx, sy, 4.6f * u, p)
             stroke(0x40000000, 0.3f * u)
             c.drawCircle(sx, sy, 4.6f * u, p)
             fill(Pal.RED)
             c.drawCircle(sx + spinX * 3.2f * u, sy - spinY * 3.2f * u, 1.1f * u, p)
-            if (elev > 0f) {
-                stroke(Pal.GOLD, 0.6f * u)
-                c.drawArc(sx - 5.3f * u, sy - 5.3f * u, sx + 5.3f * u, sy + 5.3f * u, -90f, 360f * elev / MAX_ELEV, false, p)
-            }
         }
 
         val l = il + 35f * u
-        val rgt = vw - ir - 15f * u
+        // room is kept left of the spin ball for the side view of the cue
+        val rgt = vw - ir - 24.5f * u
         // the clock stays centred over the table even though the left panel starts further in
         val mid = (il + 14f * u + rgt) / 2
         val gap = 15f * u
@@ -3395,6 +3504,13 @@ class GameView(private val act: Activity) : View(act) {
 
     private fun drawWheel(c: Canvas, human: Boolean) {
         val r = wheelRect
+        if (pullGlow > 0f && !spinOpen) {
+            val g = pullGlow * (0.85f + 0.15f * sin(clock * 2.6f))
+            for (k in GLOW_N downTo 1) {
+                stroke(Pal.alpha(Pal.GOLD, (g * 26f * (1f - (k - 1f) / GLOW_N)).toInt()), k * 0.42f * u)
+                c.drawRoundRect(r.left, r.top, r.right, r.bottom, 3f * u, 3f * u, p)
+            }
+        }
         panel(c, r.left, r.top, r.right, r.bottom, 3f * u)
         c.save()
         c.clipRect(r.left, r.top + 2f * u, r.right, r.bottom - 5.5f * u)

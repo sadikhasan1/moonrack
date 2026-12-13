@@ -56,8 +56,10 @@ when someone plays a good shot.
   players who run the table from the break.
 - **Each plays differently.** Their own pace, power and caution, plus specialities: banks,
   combinations, power breaks, safety play, precision, quick shooting and curve shots.
-- **You can see them think.** When the computer shoots, a card shows the spin and cue angle
-  it has chosen.
+- **You can see them think.** When the computer shoots, the corner of the screen shows the
+  spin and cue angle it has chosen.
+- **They are not machines.** Their pace and spin are never quite perfect, and now and then a
+  hard shot does not come off.
 - **A record against every one of them**, and you can rename any player you like.
 
 ## Ways to play
