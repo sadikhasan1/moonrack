@@ -32,6 +32,8 @@ class AiProfile(
     val caution: Float = 0.3f,
     /** Specialities given by hand, on top of the ones the numbers above imply. See [perks]. */
     val extraPerks: Int = 0,
+    /** True for a player the user made, see [PlayerSpec]. */
+    val custom: Boolean = false,
 ) {
     /** The name this player has in the source: fixed, and what a local names file refers to. */
     val key: String = name
@@ -39,6 +41,9 @@ class AiProfile(
         private set
     var title: String = title
         private set
+
+    /** A portrait chosen for a player the user made (see [Face]); null for initials. */
+    var face: String? = null
 
     /** Country and discipline, the part of [title] that a rename keeps. */
     var origin: String = ""
@@ -112,7 +117,7 @@ class AiProfile(
             return n
         }
 
-        val ROSTER: List<AiProfile> = listOf(
+        val ROSTER: MutableList<AiProfile> = (listOf(
             AiProfile(
                 "Milo Brandt", "The Newcomer", "Still learning the angles. Misses often and leaves you chances.",
                 0, 1.3f, 1f, 0.82f, 3f, 6f, C[6],
@@ -198,19 +203,29 @@ class AiProfile(
             pro("Pol Huntley", "The Golden Boy", "England", "Snooker", 92, 3.5f, 8, 0.3f, 0.3f),
             pro("Rianna Ivens", "", "England", "Snooker", 88, 4.5f, 6, 0.3f, 0.3f),
             pro("Ng Wan-lee", "", "Hong Kong", "Snooker", 88, 5f, 6, 0.3f, 0.3f),
-        )
+        )).toMutableList()
+
+        /** How many players come with the game. Players the user made follow them in [ROSTER]. */
+        val BUILT_IN: Int = ROSTER.size
+        const val MAX_CUSTOM = 12
 
         /**
          * An opponent named after a professional. [rating] (60 to 99) sets how straight it shoots
          * and how far ahead it plans, [pace] is its average seconds per shot, [power] its hitting strength.
+         * [looks], when given, is the badge colour and the cue's shaft, butt, wrap, accent and pattern;
+         * otherwise they are picked from the name.
          */
-        private fun pro(name: String, nick: String, country: String, discipline: String, rating: Int, pace: Float, power: Int, flair: Float, caution: Float, extra: Int = 0): AiProfile {
+        internal fun pro(
+            name: String, nick: String, country: String, discipline: String, rating: Int, pace: Float, power: Int,
+            flair: Float, caution: Float, extra: Int = 0, looks: IntArray? = null,
+        ): AiProfile {
             val h = name.hashCode()
             fun pick(div: Int, n: Int) = Math.floorMod(h / div, n)
             val skill = (rating / 11).coerceIn(5, 9)
             val cue = CueConfig(
                 name.substringAfterLast(' ') + " Cue", power, skill, (rating - 86).coerceIn(5, 10), 6,
-                S[pick(1, S.size)], C[pick(7, C.size)], C[pick(91, C.size)], C[pick(1183, C.size)], pick(15379, 5),
+                looks?.get(1) ?: S[pick(1, S.size)], looks?.get(2) ?: C[pick(7, C.size)], looks?.get(3) ?: C[pick(91, C.size)],
+                looks?.get(4) ?: C[pick(1183, C.size)], looks?.get(5) ?: pick(15379, 5),
             )
             val title = listOf(nick, country, discipline).filter { it.isNotEmpty() }.joinToString("  ·  ")
             val speed = when {
@@ -235,8 +250,9 @@ class AiProfile(
             }
             return AiProfile(
                 name, title, "$speed and $hit.$style Rated $rating.",
-                if (rating >= 90) 2 else 1, (0.75f - (rating - 60) * 0.017f).coerceAtLeast(0.07f),
-                0.85f + power * 0.04f, 1f, pace * 0.6f, pace * 1.4f, C[pick(13, C.size)], cue, flair, caution, extra,
+                if (rating >= 90) 2 else if (rating >= 65) 1 else 0, (0.75f - (rating - 60) * 0.017f).coerceAtLeast(0.07f),
+                0.85f + power * 0.04f, 1f, pace * 0.6f, pace * 1.4f, looks?.get(0) ?: C[pick(13, C.size)], cue, flair, caution, extra,
+                looks != null,
             ).also { it.origin = listOf(country, discipline).filter { x -> x.isNotEmpty() }.joinToString("  ·  ") }
         }
 
@@ -245,5 +261,112 @@ class AiProfile(
             "Computer", "", "", level, floatArrayOf(1.3f, 0.5f, 0.14f)[level], 1f,
             if (level == 0) 0.85f else 1f, 1f, 2f, C[8], CueConfig.house(),
         )
+    }
+}
+
+/**
+ * A player the user made: the handful of choices the editor offers, from which [build] makes a
+ * full [AiProfile]. Everything is a whole number so that it saves and loads exactly.
+ */
+class PlayerSpec(
+    var name: String,
+    var nick: String,
+    /** Overall rating, [MIN_RATING] to 99. */
+    var rating: Int,
+    /** 1 (slow) to 10 (fast), the Pace bar on the card. */
+    var pace: Int,
+    /** Hitting strength, 1 to 10. */
+    var power: Int,
+    /** Appetite for banks and combinations, 1 to 10. */
+    var flair: Int,
+    /** How readily a risky pot is turned down, 1 to 10. */
+    var caution: Int,
+    /** The perks that are plain switches: [AiProfile.PERK_COMBO] and [AiProfile.PERK_CURVE]. */
+    var perks: Int,
+    var color: Int,
+    var shaft: Int,
+    var butt: Int,
+    var wrap: Int,
+    var accent: Int,
+    var pattern: Int,
+    /** The portrait, as [Face] traits; empty for initials (players made before faces could be chosen). */
+    var face: String = "",
+) {
+    /** Average seconds over a shot. */
+    val seconds: Float get() = ((10.5f - pace) / 1.5f).coerceAtLeast(0.6f)
+
+    fun build(): AiProfile = AiProfile.pro(
+        name, nick, "Created player", "", rating, seconds, power, flair / 10f, caution / 10f, perks,
+        intArrayOf(color, shaft, butt, wrap, accent, pattern),
+    ).also { if (face.isNotEmpty()) it.face = face }
+
+    /** Whether the player has [perk], going by the same numbers the computer plays by. */
+    fun has(perk: Int): Boolean = when (perk) {
+        AiProfile.PERK_BANK -> flair >= BANK_AT
+        AiProfile.PERK_COMBO -> perks and perk != 0 || flair >= COMBO_AT
+        AiProfile.PERK_POWER -> power >= POWER_AT
+        AiProfile.PERK_SAFE -> caution >= SAFE_AT
+        AiProfile.PERK_SHARP -> rating >= SHARP_AT
+        AiProfile.PERK_QUICK -> pace >= QUICK_AT
+        else -> perks and perk != 0
+    }
+
+    /**
+     * Turns [perk] on or off. Combos and Curve are switches; the others come from a stat, so the
+     * stat moves to the nearest value that earns the perk, or to just below it.
+     */
+    fun toggle(perk: Int) {
+        val on = !has(perk)
+        when (perk) {
+            AiProfile.PERK_BANK -> flair = if (on) BANK_AT else BANK_AT - 1
+            AiProfile.PERK_COMBO -> {
+                perks = if (on) perks or perk else perks and perk.inv()
+                if (!on) flair = minOf(flair, COMBO_AT - 1)
+            }
+            AiProfile.PERK_POWER -> power = if (on) POWER_AT else POWER_AT - 1
+            AiProfile.PERK_SAFE -> caution = if (on) SAFE_AT else SAFE_AT - 1
+            AiProfile.PERK_SHARP -> rating = if (on) SHARP_AT else SHARP_AT - 1
+            AiProfile.PERK_QUICK -> pace = if (on) QUICK_AT else QUICK_AT - 1
+            else -> perks = if (on) perks or perk else perks and perk.inv()
+        }
+    }
+
+    fun copy(): PlayerSpec = PlayerSpec(name, nick, rating, pace, power, flair, caution, perks, color, shaft, butt, wrap, accent, pattern, face)
+
+    fun encode(): String = listOf(
+        name.replace("|", " "), nick.replace("|", " "), rating, pace, power, flair, caution, perks, color, shaft, butt, wrap, accent, pattern, face,
+    ).joinToString("|")
+
+    companion object {
+        const val MIN_RATING = 40
+        const val BANK_AT = 7
+        const val COMBO_AT = 9
+        const val POWER_AT = 9
+        const val SAFE_AT = 7
+        const val SHARP_AT = 96
+        const val QUICK_AT = 7
+
+        fun fresh(): PlayerSpec = PlayerSpec(
+            "New Player", "", 85, 6, 7, 4, 4, 0, CueConfig.COLORS[4],
+            CueConfig.SHAFTS[0], CueConfig.COLORS[2], CueConfig.COLORS[0], CueConfig.COLORS[5], 1, Face.random(),
+        )
+
+        /** Reads what [encode] wrote. Out-of-range numbers are pulled into range; anything else unreadable gives null. */
+        fun decode(s: String?): PlayerSpec? {
+            val p = s?.split("|") ?: return null
+            // 14 fields: a player made before faces could be chosen; 15: with its face
+            if (p.size !in 14..15 || p[0].isBlank()) return null
+            return try {
+                PlayerSpec(
+                    p[0].trim(), p[1].trim(), p[2].toInt().coerceIn(MIN_RATING, 99), p[3].toInt().coerceIn(1, 10),
+                    p[4].toInt().coerceIn(1, 10), p[5].toInt().coerceIn(1, 10), p[6].toInt().coerceIn(1, 10),
+                    p[7].toInt() and (AiProfile.PERK_COMBO or AiProfile.PERK_CURVE),
+                    p[8].toInt(), p[9].toInt(), p[10].toInt(), p[11].toInt(), p[12].toInt(), p[13].toInt().coerceIn(0, 4),
+                    if (p.size > 14) Face.valid(p[14].trim(), "") else "",
+                )
+            } catch (e: NumberFormatException) {
+                null
+            }
+        }
     }
 }

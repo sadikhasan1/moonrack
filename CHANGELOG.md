@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.4
+
+- **Create your own players.** "+ New" in the opponent list opens an editor: name and nickname,
+  rating, power, pace, flair and caution, the perks they play by (banks, combos, power, safety,
+  precision, quick, curve), a badge colour, a face and a cue of their own. The card updates as you
+  go. A saved player plays like any other computer opponent, and stays as made: created players
+  cannot be edited or deleted. Up to 12 can be made.
+- **Pixel portraits.** Every built-in player has an outlined pixel portrait, shown in the list,
+  on the cards and beside the name at the table.
+- **Your own face.** Tap a face under Players in the settings to choose Player 1's or Player 2's
+  skin, hair, face shape, facial hair, glasses and background. Created players get the same
+  options before they are saved.
+- **Vibration in place of clicks.** Fine aim gives a light tick per notch, and your shot a short
+  tap. When the computer's turn ends and it is yours again, the phone gives a longer buzz (not
+  after the break). The computer's shots do not vibrate.
+- **The computer uses fine aim too.** Its last small correction is shown on the fine-aim wheel,
+  which rolls as it settles the shot. Where it ends up and how long it takes are unchanged.
+
 ## 1.3
 
 - **Adjust the shot while the power is held.** With one finger on the power bar, a second finger

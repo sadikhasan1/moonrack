@@ -534,4 +534,118 @@ class CoreTest {
             println("level $level: avg shots/game ${shots / 6f}, fouls/game ${fouls / 6f}, think+sim ms/shot ${(System.nanoTime() - t0) / 1e6 / shots}")
         }
     }
+
+    @Test
+    fun aMadePlayerSavesAndLoadsExactly() {
+        val a = PlayerSpec("Ada | Vale", "The Quiet One", 93, 8, 9, 7, 3, AiProfile.PERK_CURVE, 0x123456, 1, 2, 3, 4, 2)
+        val b = PlayerSpec.decode(a.encode())!!
+        assertEquals("Ada   Vale", b.name)
+        assertEquals(a.encode(), b.encode())
+        assertNull(PlayerSpec.decode(null))
+        assertNull(PlayerSpec.decode("just a name"))
+        assertNull(PlayerSpec.decode("A|B|x|1|1|1|1|0|0|0|0|0|0|0"))
+        assertNull(PlayerSpec.decode(" ||80|5|5|5|5|0|0|0|0|0|0|0"))
+        val wild = PlayerSpec.decode("A||500|-3|99|0|11|255|0|0|0|0|0|9")!!
+        assertEquals(99, wild.rating); assertEquals(1, wild.pace); assertEquals(10, wild.power)
+        assertEquals(1, wild.flair); assertEquals(10, wild.caution); assertEquals(4, wild.pattern)
+        assertEquals(AiProfile.PERK_COMBO or AiProfile.PERK_CURVE, wild.perks)
+    }
+
+    @Test
+    fun aMadePlayersPerksAreTheOnesTheComputerPlaysBy() {
+        for (k in AiProfile.PERK_NAMES.indices) {
+            val perk = 1 shl k
+            val s = PlayerSpec.fresh()
+            assertFalse(AiProfile.PERK_NAMES[k], s.has(perk))
+            assertFalse(AiProfile.PERK_NAMES[k], s.build().has(perk))
+            s.toggle(perk)
+            assertTrue(AiProfile.PERK_NAMES[k], s.has(perk))
+            assertTrue(AiProfile.PERK_NAMES[k], s.build().has(perk))
+            s.toggle(perk)
+            assertFalse(AiProfile.PERK_NAMES[k], s.has(perk))
+            assertFalse(AiProfile.PERK_NAMES[k], s.build().has(perk))
+        }
+        // every stat value agrees between the editor and the built player
+        for (v in 1..10) for (r in intArrayOf(40, 64, 65, 89, 90, 95, 96, 99)) {
+            val s = PlayerSpec("T", "", r, v, v, v, v, 0, 0, 0, 0, 0, 0, 0)
+            val o = s.build()
+            assertTrue(o.custom)
+            for (k in AiProfile.PERK_NAMES.indices) assertEquals("${AiProfile.PERK_NAMES[k]} at $v/$r", s.has(1 shl k), o.has(1 shl k))
+            assertEquals(r, o.overall)
+            assertEquals(v, o.pace)
+            assertEquals(v, o.cue.power)
+        }
+        assertEquals(0, PlayerSpec("T", "", 64, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0).build().depth)
+        assertEquals(1, PlayerSpec("T", "", 65, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0).build().depth)
+        assertEquals(2, PlayerSpec("T", "", 90, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0).build().depth)
+    }
+
+    @Test
+    fun aMadePlayerPlaysAtBothEndsOfTheScale() {
+        for (spec in listOf(
+            PlayerSpec("Low", "", 40, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0),
+            PlayerSpec("High", "", 99, 10, 10, 10, 10, AiProfile.PERK_COMBO or AiProfile.PERK_CURVE, 0, 0, 0, 0, 0, 0),
+        )) {
+            val prof = spec.build()
+            val w = World()
+            w.rack(Random(5))
+            for (onBreak in booleanArrayOf(true, false)) {
+                val g = EightBall(Mode.VS_AI, false)
+                if (!onBreak) { g.breakShot = false; g.ballInHand = false; g.kitchen = false }
+                val s = Ai.think(w, g, prof.cue, prof, Random(9))
+                assertTrue(spec.name, s.speedFrac > 0f && s.speedFrac <= 1f && !s.angle.isNaN())
+            }
+        }
+    }
+
+    @Test
+    fun everyBuiltInPlayerHasAPortrait() {
+        for (o in AiProfile.ROSTER.take(AiProfile.BUILT_IN)) {
+            val t = Face.TRAITS[o.key]
+            assertNotNull("no portrait for ${o.key}", t)
+            assertTrue(o.key, Regex("[0-3][kdblrgw][0-8][0-4][01][0-4]?").matches(t!!))
+            val px = Face.pixels(o)!!
+            assertEquals(Face.N * Face.N, px.size)
+            assertTrue(o.key, px.count { it != 0 } > 100)
+        }
+        assertEquals(AiProfile.BUILT_IN, Face.TRAITS.size)
+        assertNull(Face.pixels(PlayerSpec("T", "", 80, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0).build()))
+    }
+
+    /** Not a check: with FACE_SHEET=<file> in the environment it writes every portrait to one PNG, for looking at. */
+    @Test
+    fun portraitSheet() {
+        val path = System.getenv("FACE_SHEET") ?: return
+        val k = 5
+        val cols = 10
+        val list = AiProfile.ROSTER.take(AiProfile.BUILT_IN)
+        val cell = Face.N * k + 8
+        val img = java.awt.image.BufferedImage(cols * cell, ((list.size + cols - 1) / cols) * cell, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        for ((i, o) in list.withIndex()) {
+            val px = Face.pixels(o)!!
+            val bg = Face.backdrop(o)
+            for (y in 0 until Face.N * k) for (x in 0 until Face.N * k) {
+                val c = px[(y / k) * Face.N + x / k]
+                img.setRGB((i % cols) * cell + 4 + x, (i / cols) * cell + 4 + y, if (c == 0) bg else c)
+            }
+        }
+        javax.imageio.ImageIO.write(img, "png", java.io.File(path))
+    }
+
+    @Test
+    fun aMadePlayerKeepsItsFace() {
+        val a = PlayerSpec("Ada", "", 80, 5, 5, 5, 5, 0, 0x123456, 1, 2, 3, 4, 2, "2k431" + "3")
+        val b = PlayerSpec.decode(a.encode())!!
+        assertEquals("2k4313", b.face)
+        assertEquals(a.encode(), b.encode())
+        assertNotNull(Face.pixels(b.build()))
+        // saved before faces could be chosen: still loads, with initials
+        val old = PlayerSpec.decode("Old||80|5|5|5|5|0|0|0|0|0|0|1")!!
+        assertEquals("", old.face)
+        assertNull(Face.pixels(old.build()))
+        // a broken face is dropped rather than drawn
+        assertEquals("", PlayerSpec.decode("X||80|5|5|5|5|0|0|0|0|0|0|1|zz")!!.face)
+        // every new player starts with a face that can be drawn
+        repeat(200) { assertNotNull(Face.pixels(PlayerSpec.fresh().build())) }
+    }
 }

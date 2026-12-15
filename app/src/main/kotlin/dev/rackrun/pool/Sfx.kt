@@ -35,7 +35,7 @@ class Sfx(ctx: Context) {
     ).build()
     private val ids = IntArray(5)
     private val lastAt = LongArray(5)
-    private val rng = Random(5)
+    private val rng = Random(System.nanoTime())
     var enabled = true
     /** Audience reactions, from public-domain and CC0 recordings (see NOTICE). */
     var crowdOn = true
@@ -47,6 +47,8 @@ class Sfx(ctx: Context) {
     private var room3Id = 0
     private var room3Stream = 0
     private var roomOn = false
+    /** The chalking recording cut after 2, 3, 4, 5, 6 and all 7 twists. */
+    private val chalkIds = IntArray(6)
 
     init {
         ids[Sound.BALL] = pool.load(ctx, R.raw.ball, 1)
@@ -66,6 +68,32 @@ class Sfx(ctx: Context) {
         } catch (e: Exception) {
             // The menu click is optional.
         }
+        // the chalking clip is not shipped until there is one free to share; without it this stays silent
+        for (k in chalkIds.indices) {
+            val res = ctx.resources.getIdentifier("chalk_${k + 2}", "raw", ctx.packageName)
+            if (res != 0) chalkIds[k] = pool.load(ctx, res, 1)
+        }
+    }
+
+    /** Someone chalking their cue: the cue that it is the player's turn again. */
+    fun chalk() {
+        if (!enabled) return
+        // a different number of twists each time, most often three or four
+        val r = rng.nextFloat()
+        val k = when {
+            r < 0.15f -> 0
+            r < 0.45f -> 1
+            r < 0.72f -> 2
+            r < 0.87f -> 3
+            r < 0.95f -> 4
+            else -> 5
+        }
+        val id = chalkIds[k]
+        if (id == 0) return
+        // the recording is already quiet and muffled, as if from the other side of the table;
+        // each time a touch louder or softer, a touch higher or lower
+        val v = 0.8f + rng.nextFloat() * 0.2f
+        pool.play(id, v * 0.9f, v, 1, 0, 0.95f + rng.nextFloat() * 0.1f)
     }
 
     private fun writeClick(f: File) {

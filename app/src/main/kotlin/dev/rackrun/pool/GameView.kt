@@ -22,10 +22,12 @@ import dev.rackrun.pool.core.AiShot
 import dev.rackrun.pool.core.Ball
 import dev.rackrun.pool.core.CueConfig
 import dev.rackrun.pool.core.EightBall
+import dev.rackrun.pool.core.Face
 import dev.rackrun.pool.core.Group
 import dev.rackrun.pool.core.Mode
 import dev.rackrun.pool.core.Outcome
 import dev.rackrun.pool.core.Phys
+import dev.rackrun.pool.core.PlayerSpec
 import dev.rackrun.pool.core.Sound
 import dev.rackrun.pool.core.Table
 import dev.rackrun.pool.core.Trace
@@ -47,7 +49,7 @@ import kotlin.random.Random
 
 /** The whole game: menu, cue workshop, settings and the table, drawn on one canvas. */
 class GameView(private val act: Activity) : View(act) {
-    private enum class Screen { MENU, CUES, SETTINGS, OPPONENTS, REPLAYS, CREDITS, GAME }
+    private enum class Screen { MENU, CUES, SETTINGS, OPPONENTS, PLAYER, LOOK, REPLAYS, CREDITS, GAME }
     private enum class Phase { AIM, STRIKE, MOVING, AI_THINK, AI_AIM, OVER }
 
     private class Btn(val r: RectF, val label: String, val kind: Int, val sel: Boolean, val color: Int, val on: () -> Unit)
@@ -253,6 +255,20 @@ class GameView(private val act: Activity) : View(act) {
     private val trayRect = RectF()
     private val tray = ArrayList<Int>()
     private var wheelOff = 0f
+    /** The computer's last correction of its aim, made on the fine-aim wheel, and how much of it is done. */
+    private var aiFine = 0f
+    private var aiFineDone = 0f
+
+    /** Whether the computer is rolling the fine-aim wheel right now. */
+    private val aiWheel: Boolean get() = phase == Phase.AI_AIM && aiT > 0.7f && aiT < 1.15f && replay < 0
+
+    /** Rolls the fine-aim wheel by [dy] pixels, with a light tick of vibration as each of its lines passes. */
+    private fun turnWheel(dy: Float) {
+        val step = 2.4f * u
+        val before = kotlin.math.floor(wheelOff / step)
+        wheelOff += dy
+        if (kotlin.math.floor(wheelOff / step) != before) buzz(BUZZ_TICK)
+    }
 
     // touch
     private var touchMode = 0
@@ -294,6 +310,8 @@ class GameView(private val act: Activity) : View(act) {
         when (screen) {
             Screen.MENU -> return false
             Screen.CREDITS -> screen = Screen.SETTINGS
+            Screen.PLAYER -> closeEditor(-1)
+            Screen.LOOK -> if (lookSeat == LOOK_NEW) screen = Screen.PLAYER else { store.save(); screen = Screen.SETTINGS }
             Screen.CUES, Screen.SETTINGS, Screen.OPPONENTS, Screen.REPLAYS -> {
                 store.save()
                 screen = Screen.MENU
@@ -384,6 +402,7 @@ class GameView(private val act: Activity) : View(act) {
 
     /** Starts a new match in the format chosen in settings. */
     private fun startGame(m: Mode) {
+        lastByAi = false
         matchFormat = if (m == Mode.PRACTICE) 0 else store.format
         frames[0] = 0
         frames[1] = 0
@@ -1046,6 +1065,41 @@ class GameView(private val act: Activity) : View(act) {
         } else {
             phase = Phase.AIM
             aimAtNearest()
+            // back to the table after the computer's turn: a long buzz and the sound of chalking
+            // not on a break: a game or a frame starting needs no alert
+            if (lastByAi && mode == Mode.VS_AI && !watch && !game.breakShot && screen == Screen.GAME) {
+                buzz(BUZZ_TURN)
+                sfx.chalk()
+            }
+        }
+        lastByAi = false
+    }
+
+    /** Whether the last shot played was the computer's. */
+    private var lastByAi = false
+
+    private val vibrator: android.os.Vibrator? = try {
+        if (Build.VERSION.SDK_INT >= 31) act.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
+        else @Suppress("DEPRECATION") act.getSystemService(android.os.Vibrator::class.java)
+    } catch (e: Exception) {
+        null
+    }
+
+    /** A vibration: [BUZZ_TICK] for a notch of the fine-aim wheel, [BUZZ_SHOT] for a shot, [BUZZ_TURN] when it is the player's turn. */
+    private fun buzz(kind: Int) {
+        val v = vibrator ?: return
+        if (!v.hasVibrator()) return
+        try {
+            val e = when (kind) {
+                BUZZ_TICK -> if (Build.VERSION.SDK_INT >= 29) android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_TICK)
+                    else android.os.VibrationEffect.createOneShot(8, 60)
+                BUZZ_SHOT -> if (Build.VERSION.SDK_INT >= 29) android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_CLICK)
+                    else android.os.VibrationEffect.createOneShot(20, 150)
+                else -> android.os.VibrationEffect.createOneShot(450, android.os.VibrationEffect.DEFAULT_AMPLITUDE)
+            }
+            v.vibrate(e)
+        } catch (e: Exception) {
+            // a phone that will not vibrate just stays still
         }
     }
 
@@ -1405,7 +1459,9 @@ class GameView(private val act: Activity) : View(act) {
             o.wy = 0f
             o.s = 0f
         }
-        performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+        // the player feels their own shot; the computer's go off without a buzz
+        lastByAi = aiTurn
+        if (!lastByAi) buzz(BUZZ_SHOT)
         phase = Phase.MOVING
         settleT = 0f
         power = 0f
@@ -1648,6 +1704,9 @@ class GameView(private val act: Activity) : View(act) {
                     }
                     aiFrom = angle
                     aiT = 0f
+                    // the swing stops a little short, and the last part is done on the fine-aim wheel
+                    aiFine = (0.5f + rng.nextFloat() * 0.7f) * 0.017453292f * (if (rng.nextBoolean()) 1f else -1f)
+                    aiFineDone = 0f
                     phase = Phase.AI_AIM
                 }
             }
@@ -1656,7 +1715,13 @@ class GameView(private val act: Activity) : View(act) {
                 aiT += dt
                 timeLeft -= dt
                 val k = min(1f, aiT / 0.65f)
-                angle = aiFrom + wrap(s.angle - aiFrom) * (k * k * (3f - 2f * k))
+                val near = s.angle - aiFine
+                // then the fine-aim wheel is rolled until the cue is exactly on the line
+                val f = ((aiT - 0.7f) / 0.45f).coerceIn(0f, 1f)
+                val fine = aiFine * (f * f * (3f - 2f * f))
+                wheelOff += (fine - aiFineDone) / 0.0012f * u
+                aiFineDone = fine
+                angle = aiFrom + wrap(near - aiFrom) * (k * k * (3f - 2f * k)) + fine
                 // show where the cue ball is being struck, then hold the aim a moment before pulling back
                 val mo = shooterCue.maxOffset()
                 spinX = (s.side / mo).coerceIn(-1f, 1f) * k
@@ -1695,6 +1760,8 @@ class GameView(private val act: Activity) : View(act) {
             Screen.CUES -> uiCues()
             Screen.SETTINGS -> uiSettings()
             Screen.OPPONENTS -> uiOpponents()
+            Screen.PLAYER -> uiPlayer()
+            Screen.LOOK -> uiLook()
             Screen.REPLAYS -> uiReplays()
             Screen.CREDITS -> btn(il + 3f * u, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
             Screen.GAME -> uiGame()
@@ -1779,15 +1846,8 @@ class GameView(private val act: Activity) : View(act) {
         val lx = px + sw + 4f * u
         val lw = pw - sw - 4f * u
         val cw = lw / 12f
-        fun swatches(row: Int, colors: IntArray, current: Int, set: (Int) -> Unit) {
-            val y = 38f * u + row * 12f * u
-            for (k in colors.indices) {
-                btn(lx + k * cw, y + 4.2f * u, cw - 0.7f * u, 5.8f * u, "", K_SWATCH, colors[k] == current, colors[k]) {
-                    set(colors[k])
-                    store.save()
-                }
-            }
-        }
+        fun swatches(row: Int, colors: IntArray, current: Int, set: (Int) -> Unit) =
+            swatchRow(lx, 38f * u + row * 12f * u + 4.2f * u, cw, colors, current) { set(it); store.save() }
         swatches(0, CueConfig.SHAFTS, q.shaft) { q.shaft = it }
         swatches(1, CueConfig.COLORS, q.butt) { q.butt = it }
         swatches(2, CueConfig.COLORS, q.wrap) { q.wrap = it }
@@ -1799,6 +1859,11 @@ class GameView(private val act: Activity) : View(act) {
                 store.save()
             }
         }
+    }
+
+    /** A row of colour swatches from ([x], [y]), each [cw] wide; [set] gets the one tapped. */
+    private fun swatchRow(x: Float, y: Float, cw: Float, colors: IntArray, current: Int, set: (Int) -> Unit) {
+        for (k in colors.indices) btn(x + k * cw, y, cw - 0.7f * u, 5.8f * u, "", K_SWATCH, colors[k] == current, colors[k]) { set(colors[k]) }
     }
 
     private fun setStat(s: Int, v: Int) {
@@ -1849,8 +1914,69 @@ class GameView(private val act: Activity) : View(act) {
                 q.setStat(hi, q.stat(hi) - 1)
             }
         }
-        btn(x, rowY(9), 36f * u, h, store.p1, K_CHIP) { prompt("Player 1 name", store.p1) { store.p1 = it; store.save() } }
-        btn(x + 37.5f * u, rowY(9), 36f * u, h, store.p2, K_CHIP) { prompt("Player 2 name", store.p2) { store.p2 = it; store.save() } }
+        // each player: the portrait (tap to change the look), then the name
+        for (k in 0..1) {
+            val bx = x + k * 38.5f * u
+            btn(bx, rowY(9), 8f * u, h, "", K_GHOST) { lookSeat = k; screen = Screen.LOOK }
+            btn(bx + 8.5f * u, rowY(9), 28f * u, h, if (k == 0) store.p1 else store.p2, K_CHIP) {
+                prompt("Player ${k + 1} name", if (k == 0) store.p1 else store.p2) { if (k == 0) store.p1 = it else store.p2 = it; store.save() }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ a player's look
+
+    /** Whose look is being changed: 0 for player 1, 1 for player 2, [LOOK_NEW] for the player being made. */
+    private var lookSeat = 0
+
+    private var lookTraits: String
+        get() = if (lookSeat == LOOK_NEW) Face.valid(edit.face, "1b100") else store.faces[lookSeat]
+        set(v) {
+            if (lookSeat == LOOK_NEW) { edit.face = v; edited() } else { store.faces[lookSeat] = v; store.save() }
+        }
+
+    private var lookBg: Int
+        get() = if (lookSeat == LOOK_NEW) edit.color else store.faceBg[lookSeat]
+        set(v) {
+            if (lookSeat == LOOK_NEW) { edit.color = v; edited() } else { store.faceBg[lookSeat] = v; store.save() }
+        }
+
+    private fun lookX(): Float = il + 74f * u
+
+    private fun lookY(row: Int): Float = 14.5f * u + row * 12f * u
+
+    private fun uiLook() {
+        btn(il + 3f * u, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
+        val t = lookTraits
+        val x = lookX()
+        val w = vw - ir - 3f * u - x
+        fun put(pos: Int, ch: Char) {
+            val full = t.padEnd(6, '0')
+            lookTraits = full.substring(0, pos) + ch + full.substring(pos + 1)
+        }
+        fun chips(row: Int, labels: Array<String>, current: Int, set: (Int) -> Unit) {
+            val cw = min(24f * u, w / labels.size)
+            for (k in labels.indices) btn(x + k * cw, lookY(row) + 4.4f * u, cw - 0.8f * u, 6.2f * u, labels[k], K_CHIP, k == current) { set(k) }
+        }
+        swatchRow(x, lookY(0) + 4.6f * u, 9f * u, Face.SKIN, Face.SKIN[t[0] - '0']) { put(0, '0' + Face.SKIN.indexOf(it)) }
+        swatchRow(x, lookY(1) + 4.6f * u, 9f * u, Face.HAIR, Face.HAIR[Face.HAIR_KEYS.indexOf(t[1])]) { put(1, Face.HAIR_KEYS[Face.HAIR.indexOf(it)]) }
+        chips(2, Face.SHAPE_NAMES, if (t.length > 5) t[5] - '0' else 0) { put(5, '0' + it) }
+        chips(3, Face.STYLE_NAMES, t[2] - '0') { put(2, '0' + it) }
+        chips(4, Face.BEARD_NAMES, t[3] - '0') { put(3, '0' + it) }
+        chips(5, arrayOf("No glasses", "Glasses"), t[4] - '0') { put(4, '0' + it) }
+        swatchRow(x, lookY(6) + 4.6f * u, min(9f * u, w / 12f), CueConfig.COLORS, lookBg) { lookBg = it }
+    }
+
+    private fun drawLook(c: Canvas) {
+        drawBackdrop(c)
+        val mine = lookSeat == LOOK_NEW
+        txt(c, if (mine) "NEW PLAYER" else "PLAYER ${lookSeat + 1}", il + 23f * u, 7f * u, 6f * u, Pal.GOLD)
+        val cx = il + 38f * u
+        if (mine) avatar(c, edit.name, editProf, cx, 46f * u, 22f * u) else humanAvatar(c, lookSeat, cx, 46f * u, 22f * u)
+        txt(c, if (mine) edit.name else if (lookSeat == 0) store.p1 else store.p2, cx, 75f * u, 4.6f * u, Pal.TEXT, Paint.Align.CENTER, true, 60f * u)
+        txt(c, if (mine) "Fixed once the player is saved" else "Shown beside your name at the table", cx, 81f * u, 2.4f * u, Pal.DIM, Paint.Align.CENTER, false, 62f * u)
+        val names = arrayOf("Skin", "Hair colour", "Face shape", "Hair", "Facial hair", "Glasses", "Background")
+        for (i in names.indices) txt(c, names[i], lookX(), lookY(i) + 2f * u, 3f * u, Pal.DIM)
     }
 
     private val oppRect = RectF()
@@ -1907,7 +2033,7 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     /** Left edge of the three layout icons in the header. */
-    private fun oppIconsX(): Float = vw - ir - 3f * u - (if (oppPick > 0) 134f * u else 79f * u)
+    private fun oppIconsX(): Float = vw - ir - 3f * u - (if (oppPick > 0) 134f * u else 94f * u)
 
     private fun openOpponents(pick: Int) {
         oppPick = pick
@@ -1957,6 +2083,9 @@ class GameView(private val act: Activity) : View(act) {
         btn(right - 50f * u, 3.7f * u, 18f * u, 6.6f * u, "Rename", K_CHIP) {
             val i = store.opp
             prompt("Opponent name", oppName(i)) { store.oppNames[i] = it; store.save(); sortOpponents() }
+        }
+        btn(right - 65.5f * u, 3.7f * u, 14f * u, 6.6f * u, "+ New", K_CHIP) {
+            if (store.custom.size >= AiProfile.MAX_CUSTOM) toast("${AiProfile.MAX_CUSTOM} players is the limit. Delete one first") else openEditor()
         }
     }
 
@@ -2028,13 +2157,55 @@ class GameView(private val act: Activity) : View(act) {
         }
     }
 
-    private fun oppAvatar(c: Canvas, i: Int, ax: Float, ay: Float, rad: Float) {
-        val initials = oppName(i).split(" ").filter { it.isNotEmpty() }.take(2).joinToString("") { it.take(1).uppercase() }
-        fill(AiProfile.ROSTER[i].color)
+    private fun oppAvatar(c: Canvas, i: Int, ax: Float, ay: Float, rad: Float) = avatar(c, oppName(i), AiProfile.ROSTER[i], ax, ay, rad)
+
+    /** Pixel portraits of the built-in players, made the first time each is shown. */
+    private val faces = HashMap<String, Bitmap>()
+    private val facePaint = Paint().also { it.isFilterBitmap = false; it.isAntiAlias = false }
+    private val faceClip = android.graphics.Path()
+
+    /** A player's round badge: a pixel portrait for a built-in player, initials for one the user made. */
+    private fun avatar(c: Canvas, name: String, o: AiProfile, ax: Float, ay: Float, rad: Float) {
+        val px = if (Face.has(o)) Face.pixels(o) else null
+        if (px == null) {
+            val initials = name.split(" ").filter { it.isNotEmpty() }.take(2).joinToString("") { it.take(1).uppercase() }
+            fill(o.color)
+            c.drawCircle(ax, ay, rad, p)
+            stroke(0x50FFFFFF, 0.3f * u)
+            c.drawCircle(ax, ay, rad, p)
+            txt(c, initials, ax, ay, rad * 0.8f, 0xFF14100A.toInt(), Paint.Align.CENTER)
+            return
+        }
+        // a made player's face can change in the editor, so it is part of what the picture is kept under
+        portrait(c, if (o.face == null) o.key else "${o.key}:${o.face}:${o.color}:${o.cue.butt}", px, Face.backdrop(o), ax, ay, rad)
+    }
+
+    /** Player 1 or 2 ([i] 0 or 1) as they chose to look. */
+    private fun humanAvatar(c: Canvas, i: Int, ax: Float, ay: Float, rad: Float) {
+        val t = store.faces[i]
+        val bg = store.faceBg[i]
+        portrait(c, "you:$t:$bg", Face.human(t, bg), bg, ax, ay, rad)
+    }
+
+    /** Whoever sits in seat [i] of the game being played. */
+    private fun seatAvatar(c: Canvas, i: Int, ax: Float, ay: Float, rad: Float) {
+        if (mode == Mode.VS_AI && (watch || i == 1)) oppAvatar(c, seatOpp(i), ax, ay, rad) else humanAvatar(c, i, ax, ay, rad)
+    }
+
+    private fun portrait(c: Canvas, key: String, px: IntArray, bg: Int, ax: Float, ay: Float, rad: Float) {
+        if (faces.size > 160) faces.clear()
+        val bmp = faces.getOrPut(key) { Bitmap.createBitmap(px, Face.N, Face.N, Bitmap.Config.ARGB_8888) }
+        fill(bg)
         c.drawCircle(ax, ay, rad, p)
-        stroke(0x50FFFFFF, 0.3f * u)
+        c.save()
+        faceClip.rewind()
+        faceClip.addCircle(ax, ay, rad, android.graphics.Path.Direction.CW)
+        c.clipPath(faceClip)
+        rect.set(ax - rad, ay - rad * 0.92f, ax + rad, ay + rad * 1.08f)
+        c.drawBitmap(bmp, null, rect, facePaint)
+        c.restore()
+        stroke(0x70FFFFFF, 0.3f * u)
         c.drawCircle(ax, ay, rad, p)
-        txt(c, initials, ax, ay, rad * 0.8f, 0xFF14100A.toInt(), Paint.Align.CENTER)
     }
 
     /** Names only: a small avatar and the name. */
@@ -2075,18 +2246,20 @@ class GameView(private val act: Activity) : View(act) {
 
     /** Full card: title, style, stat bars, cue and record. Needs a rect about 39u tall. */
     private fun drawOppFull(c: Canvas, i: Int, r: RectF) {
-        val o = AiProfile.ROSTER[i]
-        val sel = oppSel(i)
         oppFrame(c, i, r, 2.6f * u)
-        val tag = oppSeatTag(i)
+        drawCard(c, AiProfile.ROSTER[i], oppName(i), oppSel(i), oppSeatTag(i), "Won ${store.oppWins[i]}  Lost ${store.oppLosses[i]}", r)
+    }
+
+    /** The inside of a full card for [o], shown under [name]; the frame is the caller's. */
+    private fun drawCard(c: Canvas, o: AiProfile, name: String, sel: Boolean, tag: String, record: String, r: RectF) {
         if (tag.isNotEmpty()) txt(c, "PLAYER $tag", r.right - 3f * u, r.top + 3.4f * u, 2.3f * u, Pal.GOLD, Paint.Align.RIGHT)
-        oppAvatar(c, i, r.left + 8f * u, r.top + 8.5f * u, 5.2f * u)
+        avatar(c, name, o, r.left + 8f * u, r.top + 8.5f * u, 5.2f * u)
         val tx = r.left + 15.5f * u
         val tw = r.right - tx - 2.5f * u
         // the overall rating, top right, as on the small card
         txt(c, "${o.overall}", r.right - 3f * u, r.top + 8.2f * u, 5.4f * u, Pal.GOLD, Paint.Align.RIGHT)
         txt(c, "OVERALL", r.right - 3f * u, r.top + 11.8f * u, 1.6f * u, Pal.DIM, Paint.Align.RIGHT)
-        txt(c, oppName(i), tx, r.top + 6.6f * u, 4.1f * u, if (sel) Pal.GOLD else Pal.TEXT, maxW = tw - 11f * u)
+        txt(c, name, tx, r.top + 6.6f * u, 4.1f * u, if (sel) Pal.GOLD else Pal.TEXT, maxW = tw - 11f * u)
         txt(c, o.title, tx, r.top + 10.4f * u, 2.6f * u, Pal.DIM, maxW = tw - 11f * u)
         drawPerks(c, o, tx, r.top + 13.9f * u, 1.05f * u, true, tw)
         txt(c, o.blurb, r.left + 3f * u, r.top + 17.2f * u, 2.25f * u, Pal.DIM, Paint.Align.LEFT, false, r.width() - 6f * u)
@@ -2103,7 +2276,169 @@ class GameView(private val act: Activity) : View(act) {
             c.drawRoundRect(bx, y - 0.8f * u, bx + bw * vals[k] / 10f, y + 0.8f * u, u, u, p)
         }
         CueArt.draw(c, o.cue, r.left + 3f * u, r.top + 34.6f * u, 0f, r.width() * 0.5f)
-        txt(c, "Won ${store.oppWins[i]}  Lost ${store.oppLosses[i]}", r.right - 3f * u, r.top + 34.6f * u, 2.5f * u, Pal.TEXT, Paint.Align.RIGHT)
+        txt(c, record, r.right - 3f * u, r.top + 34.6f * u, 2.5f * u, Pal.TEXT, Paint.Align.RIGHT)
+    }
+
+    // ------------------------------------------------------------------ player editor
+
+    /** The player being made, and the card it gives. Once saved it is in the roster for good. */
+    private var edit: PlayerSpec = PlayerSpec.fresh()
+    private var editProf: AiProfile = edit.build()
+
+    private fun openEditor() {
+        edit = PlayerSpec.fresh()
+        edited()
+        screen = Screen.PLAYER
+    }
+
+    private fun edited() {
+        editProf = edit.build()
+    }
+
+    /** Back to the opponent list, scrolled to roster place [show] if there is one. */
+    private fun closeEditor(show: Int) {
+        sortOpponents()
+        if (show >= 0) oppScrollTo(show)
+        screen = Screen.OPPONENTS
+    }
+
+    private fun savePlayer() {
+        AlertDialog.Builder(act).setTitle("Save ${edit.name}?").setMessage("A saved player cannot be changed or deleted afterwards.")
+            .setPositiveButton("Save") { _, _ ->
+                val i = store.addPlayer(edit.copy())
+                if (i >= 0) {
+                    store.opp = i
+                    store.save()
+                    closeEditor(i)
+                }
+            }
+            .setNegativeButton("Keep editing", null).show()
+    }
+
+    private fun editCardW(): Float = min(78f * u, (vw - il - ir - 6f * u) * 0.37f)
+
+    /** Editor columns: x and width of the stats, x and width of the cue style. */
+    private fun editLayout(out: FloatArray) {
+        val x0 = il + 3f * u + editCardW() + 4f * u
+        val w = vw - ir - 3f * u - x0
+        out[0] = x0
+        out[1] = w * 0.42f
+        out[2] = x0 + out[1] + 5f * u
+        out[3] = w - out[1] - 5f * u
+    }
+
+    private fun editRowY(k: Int): Float = 14.5f * u + k * 13f * u
+
+    /** Stat [s] of the player being edited, as lit pips out of ten: rating, power, pace, flair, caution. */
+    private fun editPip(s: Int): Int = when (s) {
+        0 -> ((edit.rating - 36) / 6).coerceIn(1, 10)
+        1 -> edit.power
+        2 -> edit.pace
+        3 -> edit.flair
+        else -> edit.caution
+    }
+
+    private fun setEditPip(s: Int, k: Int) {
+        when (s) {
+            0 -> edit.rating = (39 + 6 * k).coerceIn(PlayerSpec.MIN_RATING, 99)
+            1 -> edit.power = k
+            2 -> edit.pace = k
+            3 -> edit.flair = k
+            else -> edit.caution = k
+        }
+        edited()
+    }
+
+    private fun uiPlayer() {
+        editLayout(lay)
+        val e = edit
+        val left = il + 3f * u
+        val cardW = editCardW()
+        btn(left, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
+        btn(vw - ir - 33f * u, 3f * u, 30f * u, 8f * u, "Save", K_PRIMARY) { savePlayer() }
+        // under the card: name, nickname, badge colour
+        val hw = (cardW - 2f * u) / 2f
+        btn(left, 59.5f * u, hw, 7f * u, e.name, K_CHIP) { prompt("Player name", e.name) { e.name = it; edited() } }
+        btn(left + hw + 2f * u, 59.5f * u, hw, 7f * u, e.nick.ifEmpty { "None" }, K_CHIP) {
+            prompt("Nickname", e.nick, 24, true) { e.nick = it; edited() }
+        }
+        swatchRow(left, 74.5f * u, cardW / 12f, CueConfig.COLORS, e.color) { e.color = it; edited() }
+        btn(left + cardW - 24f * u, 68.4f * u, 24f * u, 5.4f * u, "Change face", K_CHIP) { lookSeat = LOOK_NEW; screen = Screen.LOOK }
+        // stats
+        val sx = lay[0]
+        val sw = lay[1]
+        for (s in 0..4) {
+            val y = editRowY(s) + 4.8f * u
+            val pipW = (if (s == 0) sw - 13.5f * u else sw) / 10f
+            val cur = editPip(s)
+            for (k in 1..10) btn(sx + (k - 1) * pipW, y, pipW - 0.6f * u, 4.6f * u, "", K_PIP, k <= cur) { setEditPip(s, k) }
+        }
+        // the rating also moves a point at a time
+        btn(sx + sw - 12.6f * u, editRowY(0) + 4.1f * u, 6f * u, 6f * u, "−", K_CHIP) { e.rating = max(PlayerSpec.MIN_RATING, e.rating - 1); edited() }
+        btn(sx + sw - 6f * u, editRowY(0) + 4.1f * u, 6f * u, 6f * u, "+", K_CHIP) { e.rating = min(99, e.rating + 1); edited() }
+        // cue style
+        val cx = lay[2]
+        val cw = lay[3] / 12f
+        swatchRow(cx, editRowY(0) + 4.6f * u, cw, CueConfig.SHAFTS, e.shaft) { e.shaft = it; edited() }
+        swatchRow(cx, editRowY(1) + 4.6f * u, cw, CueConfig.COLORS, e.butt) { e.butt = it; edited() }
+        swatchRow(cx, editRowY(2) + 4.6f * u, cw, CueConfig.COLORS, e.wrap) { e.wrap = it; edited() }
+        swatchRow(cx, editRowY(3) + 4.6f * u, cw, CueConfig.COLORS, e.accent) { e.accent = it; edited() }
+        val pw = lay[3] / 5f
+        for (k in 0..4) btn(cx + k * pw, editRowY(4) + 4.4f * u, pw - 0.8f * u, 6.2f * u, CueConfig.PATTERN_NAMES[k], K_CHIP, e.pattern == k) { e.pattern = k; edited() }
+        // perks: drawn in drawPlayer, these only take the tap
+        val pkW = (lay[2] + lay[3] - sx - 6f * PERK_GAP * u) / 7f
+        for (k in 0..6) btn(sx + k * (pkW + PERK_GAP * u), 83.5f * u, pkW, 8f * u, "", K_GHOST) { e.toggle(1 shl k); edited() }
+    }
+
+    private fun drawPlayer(c: Canvas) {
+        drawBackdrop(c)
+        editLayout(lay)
+        val e = edit
+        val left = il + 3f * u
+        val cardW = editCardW()
+        txt(c, "NEW PLAYER", il + 23f * u, 7f * u, 6f * u, Pal.GOLD)
+        oppRect.set(left, 14.5f * u, left + cardW, 53.5f * u)
+        panel(c, oppRect.left, oppRect.top, oppRect.right, oppRect.bottom, 2.6f * u)
+        drawCard(c, editProf, e.name, false, "", "", oppRect)
+        val hw = (cardW - 2f * u) / 2f
+        txt(c, "Name", left, 57.3f * u, 2.6f * u, Pal.DIM)
+        txt(c, "Nickname", left + hw + 2f * u, 57.3f * u, 2.6f * u, Pal.DIM)
+        txt(c, "Badge and face", left, 72f * u, 2.6f * u, Pal.DIM)
+        // stats
+        val sx = lay[0]
+        val sw = lay[1]
+        val names = arrayOf("Rating", "Power", "Pace", "Flair", "Caution")
+        val vals = intArrayOf(e.rating, e.power, e.pace, e.flair, e.caution)
+        val hints = arrayOf(
+            if (e.rating >= 90) "plans position with spin" else if (e.rating >= 65) "checks the shot first" else "takes what looks easy",
+            "how hard it hits",
+            "about " + (Math.round(e.seconds * 10f) / 10f) + " s a shot",
+            "banks and combinations",
+            "safety over a risky pot",
+        )
+        for (s in 0..4) {
+            val y = editRowY(s) + 2.2f * u
+            txt(c, names[s], sx, y, 3.3f * u, Pal.TEXT)
+            txt(c, "${vals[s]}", sx + 15.5f * u, y, 3.3f * u, Pal.GOLD)
+            txt(c, hints[s], sx + sw - 0.6f * u, y, 2.3f * u, Pal.DIM, Paint.Align.RIGHT, false, sw - 23f * u)
+        }
+        // cue style
+        val cx = lay[2]
+        val cueNames = arrayOf("Shaft", "Butt", "Wrap", "Accent", "Inlay")
+        for (i in cueNames.indices) txt(c, cueNames[i], cx, editRowY(i) + 2.2f * u, 3f * u, Pal.DIM)
+        // perks
+        val all = lay[2] + lay[3] - sx
+        val pkW = (all - 6f * PERK_GAP * u) / 7f
+        txt(c, "Perks", sx, 80.6f * u, 3f * u, Pal.DIM)
+        for (k in 0..6) {
+            val x = sx + k * (pkW + PERK_GAP * u)
+            val on = e.has(1 shl k)
+            panel(c, x, 83.5f * u, x + pkW, 91.5f * u, 1.6f * u, if (on) Pal.GOLD else Pal.PANEL_HI)
+            val ink = if (on) 0xFF1B1405.toInt() else Pal.TEXT
+            drawPerk(c, 1 shl k, x + 3.2f * u, 87.5f * u, 1.3f * u, ink)
+            txt(c, AiProfile.PERK_NAMES[k], x + 5.8f * u, 87.5f * u, 2.6f * u, ink, maxW = pkW - 6.8f * u)
+        }
+        txt(c, "Combos and Curve are switches. The other perks come from a stat, so tapping one moves that stat.", sx, 95.4f * u, 2.3f * u, Pal.DIM, bold = false, maxW = all)
     }
 
     /** The held player's full card, over a dimmed screen, until the next touch. */
@@ -2201,16 +2536,16 @@ class GameView(private val act: Activity) : View(act) {
         }
     }
 
-    private fun prompt(title: String, initial: String, done: (String) -> Unit) {
+    private fun prompt(title: String, initial: String, maxLen: Int = 16, allowEmpty: Boolean = false, done: (String) -> Unit) {
         val et = EditText(act)
         et.setText(initial)
         et.setSingleLine()
-        et.filters = arrayOf(InputFilter.LengthFilter(16))
+        et.filters = arrayOf(InputFilter.LengthFilter(maxLen))
         et.setSelection(et.text.length)
         AlertDialog.Builder(act).setTitle(title).setView(et)
             .setPositiveButton("OK") { _, _ ->
                 val s = et.text.toString().trim()
-                if (s.isNotEmpty()) done(s)
+                if (allowEmpty || s.isNotEmpty()) done(s)
             }
             .setNegativeButton("Cancel", null).show()
     }
@@ -2304,7 +2639,7 @@ class GameView(private val act: Activity) : View(act) {
                     when (sideMode) {
                         T_WHEEL -> {
                             angle += (qy - sideLastY) / u * 0.0012f
-                            wheelOff += qy - sideLastY
+                            turnWheel(qy - sideLastY)
                             sideLastY = qy
                         }
                         T_SPIN -> setSpin(qx, qy, spinLimit())
@@ -2440,7 +2775,7 @@ class GameView(private val act: Activity) : View(act) {
             T_POWER -> power = ((y - downY) / (vh * 0.5f)).coerceIn(0f, MAX_POWER)
             T_WHEEL -> {
                 angle += (y - lastY) / u * 0.0012f
-                wheelOff += y - lastY
+                turnWheel(y - lastY)
             }
             T_CUE -> {
                 val nx = (x - ox) / sc
@@ -2559,6 +2894,8 @@ class GameView(private val act: Activity) : View(act) {
             Screen.CUES -> drawCues(c)
             Screen.SETTINGS -> drawSettings(c)
             Screen.OPPONENTS -> drawOpponents(c)
+            Screen.PLAYER -> drawPlayer(c)
+            Screen.LOOK -> drawLook(c)
             Screen.REPLAYS -> drawReplays(c)
             Screen.CREDITS -> drawCredits(c)
             Screen.GAME -> {
@@ -2834,7 +3171,7 @@ class GameView(private val act: Activity) : View(act) {
     private fun drawSettings(c: Canvas) {
         drawBackdrop(c)
         txt(c, "SETTINGS", il + 23f * u, 7f * u, 6f * u, Pal.GOLD)
-        val names = arrayOf("Table cloth", "Table speed", "Opponent", "Match", "Break", "Shot clock", "Call the 8-ball pocket", "Sound", "Cue building", "Player names")
+        val names = arrayOf("Table cloth", "Table speed", "Opponent", "Match", "Break", "Shot clock", "Call the 8-ball pocket", "Sound", "Cue building", "Players")
         for (i in names.indices) txt(c, names[i], il + 8f * u, 14f * u + i * SET_PITCH * u + 3.5f * u, 3.6f * u, Pal.TEXT)
         // the cloth slider: grip and spin to the left, speed to the right
         val y = clothY()
@@ -2852,6 +3189,10 @@ class GameView(private val act: Activity) : View(act) {
         c.drawRect(mid - 0.2f * u, y - 1.8f * u, mid + 0.2f * u, y + 1.8f * u, p)
         fill(if (touchMode == T_CLOTH) Pal.GOLD else Pal.TEXT)
         c.drawCircle(kx, y, 2.4f * u, p)
+        // players 1 and 2: tap the portrait to change the look
+        val py = 14f * u + 9 * SET_PITCH * u + 3.5f * u
+        for (k in 0..1) humanAvatar(c, k, il + 62f * u + k * 38.5f * u + 4f * u, py, 3.5f * u)
+        txt(c, "tap a face to change it", il + 62f * u + 77.5f * u, py, 2.4f * u, Pal.DIM, bold = false)
     }
 
     private fun clothY(): Float = 14f * u + 1 * SET_PITCH * u + 3.5f * u
@@ -3389,8 +3730,11 @@ class GameView(private val act: Activity) : View(act) {
             }
             val nameW = (x1 - x0) * 0.4f
             val align = if (i == 0) Paint.Align.LEFT else Paint.Align.RIGHT
-            val nx = if (i == 0) x0 + 2.5f * u else x1 - 2.5f * u
-            txt(c, nameOf(i), nx, 5f * u, 3.5f * u, if (active) 0xFFFFD866.toInt() else Pal.alpha(Pal.TEXT, 150), align, true, nameW)
+            // the player's portrait sits at the outer end, with the name beside it
+            val av = 6.6f * u
+            seatAvatar(c, i, if (i == 0) x0 + 5.2f * u else x1 - 5.2f * u, 6.5f * u, 3.3f * u)
+            val nx = if (i == 0) x0 + 2.5f * u + av else x1 - 2.5f * u - av
+            txt(c, nameOf(i), nx, 5f * u, 3.5f * u, if (active) 0xFFFFD866.toInt() else Pal.alpha(Pal.TEXT, 150), align, true, nameW - 2f * u)
             val g = game.groups[i]
             val label = when (g) {
                 null -> "open table"
@@ -3413,7 +3757,7 @@ class GameView(private val act: Activity) : View(act) {
                 txt(c, tag, tl + tw / 2, 8.7f * u, 1.9f * u, 0xFF1A1405.toInt(), Paint.Align.CENTER)
             }
             // balls still to pot
-            val br = min(1.7f * u, (x1 - x0 - nameW - 5f * u) / 7f / 2.3f)
+            val br = min(1.7f * u, (x1 - x0 - av - nameW - 5f * u) / 7f / 2.3f)
             val step = br * 2.3f
             val bx0 = if (i == 0) x1 - 2.5f * u - 6 * step - br else x0 + 2.5f * u + br
             if (g != null && game.onEight(world, i)) {
@@ -3522,7 +3866,7 @@ class GameView(private val act: Activity) : View(act) {
         c.clipRect(r.left, r.top + 2f * u, r.right, r.bottom - 5.5f * u)
         val step = 2.4f * u
         var y = r.top + ((wheelOff % step) + step) % step
-        stroke(if (human && phase == Phase.AIM) 0xFF5E7568.toInt() else Pal.LINE, 0.45f * u)
+        stroke(if (human && phase == Phase.AIM || aiWheel) 0xFF5E7568.toInt() else Pal.LINE, 0.45f * u)
         p.strokeCap = Paint.Cap.ROUND
         while (y < r.bottom) {
             val k = abs((y - r.centerY()) / (r.height() / 2))
@@ -3695,6 +4039,8 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     private companion object {
+        /** Gap between the perk chips of the player editor, in units. */
+        const val PERK_GAP = 1.2f
         const val K_NORMAL = 0
         const val K_PRIMARY = 1
         const val K_SWATCH = 2
@@ -3706,6 +4052,10 @@ class GameView(private val act: Activity) : View(act) {
         const val T_AIM = 2
         const val T_POWER = 3
         const val T_WHEEL = 4
+        const val LOOK_NEW = 2
+        const val BUZZ_TICK = 0
+        const val BUZZ_SHOT = 1
+        const val BUZZ_TURN = 2
         const val T_CUE = 5
         const val T_SPIN = 6
         const val T_ELEV = 7

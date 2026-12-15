@@ -68,6 +68,19 @@ and watch the path change before you let go.
 - **They are not machines.** Their pace and spin are never quite perfect, and now and then a
   hard shot does not come off.
 - **A record against every one of them**, and you can rename any player you like.
+- **A face for everyone.** Each player has a pixel portrait, and Players 1 and 2 choose their
+  own: skin, hair, face shape, facial hair, glasses and background.
+
+### Make your own players
+
+<p align="center">
+  <img src="docs/new-player.png" alt="Making a new player">
+</p>
+
+Tap **+ New** in the opponent list. Set a name and nickname, the rating, power, pace, flair and
+caution, the perks they play by, a badge colour, a face and a cue. The card shows the player as
+you build them. Once saved, a player plays like any other computer opponent and stays as made:
+created players can't be edited or deleted. You can make up to 12.
 
 ## Ways to play
 

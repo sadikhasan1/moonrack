@@ -3,6 +3,8 @@ package dev.rackrun.pool
 import android.content.Context
 import dev.rackrun.pool.core.AiProfile
 import dev.rackrun.pool.core.CueConfig
+import dev.rackrun.pool.core.Face
+import dev.rackrun.pool.core.PlayerSpec
 
 /** Everything the player can change, kept in SharedPreferences. */
 class Store(ctx: Context) {
@@ -24,8 +26,20 @@ class Store(ctx: Context) {
     var breakRule = sp.getInt("breakRule", 0).coerceIn(0, 3)
     var freeBuild = sp.getBoolean("freeBuild", false)
     /** The chosen computer opponent, and the record and optional custom name for each. */
-    private val oppCount = AiProfile.ROSTER.size
-    var opp = sp.getInt("opp", 1).coerceIn(0, oppCount - 1)
+    /** The players the user made. They sit in the roster after the built-in ones, in this order. */
+    val custom = ArrayList<PlayerSpec>().also { list ->
+        // the roster outlives this object, so start from the built-in players each time
+        while (AiProfile.ROSTER.size > AiProfile.BUILT_IN) AiProfile.ROSTER.removeAt(AiProfile.ROSTER.size - 1)
+        for (i in 0 until AiProfile.MAX_CUSTOM) {
+            val s = PlayerSpec.decode(sp.getString("cp$i", null)) ?: break
+            list.add(s)
+            AiProfile.ROSTER.add(s.build())
+        }
+    }
+    /** Room for every built-in player and as many made ones as are allowed. */
+    private val oppCount = AiProfile.BUILT_IN + AiProfile.MAX_CUSTOM
+    private val last: Int get() = AiProfile.ROSTER.size - 1
+    var opp = sp.getInt("opp", 1).coerceIn(0, last)
     val oppWins = IntArray(oppCount) { sp.getInt("ow$it", 0) }
     val oppLosses = IntArray(oppCount) { sp.getInt("ol$it", 0) }
     /** When each opponent was last played, in epoch milliseconds; 0 for never. */
@@ -35,9 +49,12 @@ class Store(ctx: Context) {
     val oppNames = Array(oppCount) { sp.getString("on$it", null) }
     var p1 = sp.getString("p1", "Player 1") ?: "Player 1"
     /** The two computer players of a watched match. */
-    var watchA = sp.getInt("watchA", AiProfile.ROSTER.indexOfFirst { it.key == "Ebron Rayas" }).coerceIn(0, oppCount - 1)
-    var watchB = sp.getInt("watchB", AiProfile.ROSTER.indexOfFirst { it.key == "Ronan O'Solliman" }).coerceIn(0, oppCount - 1)
+    var watchA = sp.getInt("watchA", AiProfile.ROSTER.indexOfFirst { it.key == "Ebron Rayas" }).coerceIn(0, last)
+    var watchB = sp.getInt("watchB", AiProfile.ROSTER.indexOfFirst { it.key == "Ronan O'Solliman" }).coerceIn(0, last)
     var p2 = sp.getString("p2", "Player 2") ?: "Player 2"
+    /** How players 1 and 2 look: portrait traits (see [Face.TRAITS]) and the colour behind them. */
+    val faces = arrayOf(Face.valid(sp.getString("face0", null), "1b200"), Face.valid(sp.getString("face1", null), "2k110"))
+    val faceBg = intArrayOf(sp.getInt("faceBg0", CueConfig.COLORS[8]), sp.getInt("faceBg1", CueConfig.COLORS[3]))
     val wins: Int get() = oppWins.sum()
     val losses: Int get() = oppLosses.sum()
     var cueIdx = sp.getInt("cueIdx", 0)
@@ -50,9 +67,20 @@ class Store(ctx: Context) {
         e.putInt("felt", felt).putFloat("cloth", cloth).putInt("oppView", oppView).putInt("oppSort", oppSort).putInt("timer", timer).putBoolean("callPocket", callPocket)
             .putBoolean("sound", sound).putBoolean("crowd", crowd).putInt("format", format).putInt("breakRule", breakRule).putBoolean("freeBuild", freeBuild).putInt("opp", opp).putInt("watchA", watchA).putInt("watchB", watchB)
             .putString("p1", p1).putString("p2", p2)
+            .putString("face0", faces[0]).putString("face1", faces[1]).putInt("faceBg0", faceBg[0]).putInt("faceBg1", faceBg[1])
             .putInt("cueIdx", cueIdx)
         for (i in cues.indices) e.putString("cue$i", cues[i].encode())
         for (i in 0 until oppCount) e.putLong("op$i", oppLast[i]).putInt("ow$i", oppWins[i]).putInt("ol$i", oppLosses[i]).putString("on$i", oppNames[i])
+        for (i in 0 until AiProfile.MAX_CUSTOM) if (i < custom.size) e.putString("cp$i", custom[i].encode()) else e.remove("cp$i")
         e.apply()
+    }
+
+    /** Adds a made player and returns its place in the roster, or -1 when there is no room. */
+    fun addPlayer(s: PlayerSpec): Int {
+        if (custom.size >= AiProfile.MAX_CUSTOM) return -1
+        custom.add(s)
+        AiProfile.ROSTER.add(s.build())
+        save()
+        return last
     }
 }
