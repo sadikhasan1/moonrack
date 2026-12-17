@@ -41,8 +41,8 @@ object Pal {
         0xFF1E56C8.toInt(), 0xFFF07FA6.toInt(), 0xFF151518.toInt(),
     )
 
-    fun ballColor(id: Int): Int = when {
-        Table.snooker && id in 1..15 -> snookerBall[0]
+    fun ballColor(id: Int, reds: Boolean = Table.snooker): Int = when {
+        reds && id in 1..15 -> snookerBall[0]
         id >= 16 -> snookerBall[(id - 15).coerceAtMost(6)]
         id <= 8 -> ball[id]
         else -> ball[id - 8]
@@ -77,8 +77,11 @@ object Pal {
  * Draws the balls as lit, textured spheres. Each ball's number, stripe and spots are looked up
  * through its orientation matrix per pixel, so rolling and spin are visible.
  */
-class BallSkin(val size: Int) {
+class BallSkin(val size: Int, private val look: Int = TABLE) {
     private val n = size * size
+
+    /** The side of a number's picture, in dots: about as many as it covers on a large still ball. */
+    private val G = if (look == TABLE) 40 else (size * 0.5f).toInt().coerceIn(24, 110)
     private val nx = FloatArray(n)
     private val ny = FloatArray(n)
     private val nz = FloatArray(n)
@@ -160,12 +163,13 @@ class BallSkin(val size: Int) {
     private fun render(b: Ball) {
         val m = b.m
         val id = b.id
-        val base = Pal.ballColor(id)
+        val reds = if (look == TABLE) Table.snooker else look == PLAIN
+        val base = Pal.ballColor(id, reds)
         val br = Color.red(base)
         val bg = Color.green(base)
         val bb = Color.blue(base)
         // snooker balls are plain: no number and no stripe
-        val plain = Table.snooker || id >= 16
+        val plain = reds || id >= 16
         val stripe = id > 8 && !plain
         val glyph = glyphs[id]
         for (i in 0 until n) {
@@ -199,7 +203,7 @@ class BallSkin(val size: Int) {
                         val k = 255 - ga
                         r = r * k / 255; g = g * k / 255; bl = bl * k / 255
                     }
-                } else if (!stripe || abs(ly) < 0.52f) {
+                } else if (!stripe || abs(ly) < BAND) {
                     r = br; g = bg; bl = bb
                 }
             }
@@ -213,12 +217,22 @@ class BallSkin(val size: Int) {
     }
 
     companion object {
-        private const val G = 40
+        /** How the balls look: as on the table now in use, or always numbered, or always snooker's. */
+        const val TABLE = 0
+        const val NUMBERED = 1
+        const val PLAIN = 2
+
         private const val CAP = 0.85f
+
+        /**
+         * Half the width of a stripe. Wide enough that a striped ball seen end-on is not taken for the cue ball,
+         * and no wider: its white end must stay clearly larger than a number's circle, or it passes for a solid.
+         */
+        private const val BAND = 0.58f
         private const val GLYPH_R = 0.39f
 
-        /** A small flat ball for the score panels. */
-        fun flat(c: Canvas, p: Paint, id: Int, x: Float, y: Float, r: Float, a: Int = 255) {
+        /** A small flat ball for the score panels. With [number] it carries its number, facing the reader. */
+        fun flat(c: Canvas, p: Paint, id: Int, x: Float, y: Float, r: Float, a: Int = 255, number: Boolean = false) {
             p.shader = null
             p.style = Paint.Style.FILL
             val col = Pal.ballColor(id)
@@ -229,17 +243,30 @@ class BallSkin(val size: Int) {
                 p.color = Pal.alpha(Pal.IVORY, a)
                 c.drawCircle(x, y, r, p)
                 c.save()
-                c.clipRect(x - r, y - r * 0.5f, x + r, y + r * 0.5f)
+                c.clipRect(x - r, y - r * 0.54f, x + r, y + r * 0.54f)
                 p.color = Pal.alpha(col, a)
                 c.drawCircle(x, y, r, p)
                 c.restore()
             } else {
                 p.color = Pal.alpha(col, a)
                 c.drawCircle(x, y, r, p)
-                if (id == 8) {
+                if (id == 8 && !number) {
                     p.color = Pal.alpha(Pal.IVORY, a)
                     c.drawCircle(x, y, r * 0.42f, p)
                 }
+            }
+            if (number) {
+                p.color = Pal.alpha(Pal.IVORY, a)
+                c.drawCircle(x, y, r * 0.6f, p)
+                p.typeface = Pal.bold
+                p.textSize = r * 1.12f
+                p.textAlign = Paint.Align.CENTER
+                p.color = Pal.alpha(0xFF151518.toInt(), a)
+                c.drawText(id.toString(), x, y - (p.ascent() + p.descent()) / 2f, p)
+                // the shine is moved out to the rim, clear of the number
+                p.color = Pal.alpha(Color.WHITE, a * 110 / 255)
+                c.drawCircle(x - r * 0.42f, y - r * 0.6f, r * 0.17f, p)
+                return
             }
             p.color = Pal.alpha(Color.WHITE, a * 70 / 255)
             c.drawCircle(x - r * 0.3f, y - r * 0.35f, r * 0.28f, p)

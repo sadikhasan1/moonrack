@@ -17,7 +17,8 @@ class Store(ctx: Context) {
     /** Opponent list layout: 0 names only, 1 small cards with stat numbers, 2 full cards. */
     var oppView = sp.getInt("oppView", 0).coerceIn(0, 2)
     var timer = sp.getInt("timer", 30)
-    var callPocket = sp.getBoolean("callPocket", false)
+    /** Calling the pocket in 8-ball, as last chosen for a new game: 0 never, 1 for the 8, 2 for every shot. */
+    var call = sp.getInt("call", if (sp.getBoolean("callPocket", false)) 1 else 0).coerceIn(0, 2)
 
     /** Snooker: whether a foul and a miss is called, and the balls can be put back for it. */
     var missRule = sp.getBoolean("missRule", false)
@@ -89,7 +90,7 @@ class Store(ctx: Context) {
 
     fun save() {
         val e = sp.edit()
-        e.putInt("felt", felt).putFloat("cloth", cloth).putInt("oppView", oppView).putInt("oppSort", oppSort).putInt("timer", timer).putBoolean("callPocket", callPocket).putBoolean("missRule", missRule).putInt("kind", kind).putString("tour", tour).remove("resume")
+        e.putInt("felt", felt).putFloat("cloth", cloth).putInt("oppView", oppView).putInt("oppSort", oppSort).putInt("timer", timer).putInt("call", call).putBoolean("missRule", missRule).putInt("kind", kind).putString("tour", tour).remove("resume")
         for (i in 0..2) e.putString("resume$i", kept[i])
         e.putBoolean("sound", sound).putBoolean("autoRotate", autoRotate).putBoolean("flipped", flipped).putBoolean("crowd", crowd).putInt("format", format).putInt("breakRule", breakRule).putBoolean("freeBuild", freeBuild).putInt("opp", opp).putInt("watchA", watchA).putInt("watchB", watchB)
             .putString("p1", p1).putString("p2", p2)

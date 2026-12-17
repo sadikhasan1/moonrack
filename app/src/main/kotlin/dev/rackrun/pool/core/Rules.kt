@@ -23,7 +23,10 @@ class Outcome(
  * With [game] = [Game.NINE] it plays 9-ball instead: the lowest ball on the table must be hit first, any
  * ball potted off a legal hit keeps the turn, and the 9 potted legally wins, even on the break.
  */
-class EightBall(val mode: Mode, val callPocket: Boolean, val game: Game = Game.EIGHT) {
+class EightBall(val mode: Mode, val callPocket: Boolean, val game: Game = Game.EIGHT, callAll: Boolean = false) {
+    /** 8-ball with every shot called: only a ball in the named pocket keeps the turn or decides the groups. */
+    val callAll = callAll && callPocket && game == Game.EIGHT
+
     val nine = game == Game.NINE
     val snooker = game == Game.SNOOKER
 
@@ -131,7 +134,7 @@ class EightBall(val mode: Mode, val callPocket: Boolean, val game: Game = Game.E
     }
 
     fun needsCall(world: World): Boolean =
-        callPocket && game == Game.EIGHT && mode != Mode.PRACTICE && !breakShot && onEight(world)
+        callPocket && game == Game.EIGHT && mode != Mode.PRACTICE && !breakShot && (callAll || onEight(world))
 
     fun canPlace(world: World, x: Float, y: Float): Boolean {
         if (x < R || x > Table.W - R || y < R || y > Table.H - R) return false
@@ -281,13 +284,15 @@ class EightBall(val mode: Mode, val callPocket: Boolean, val game: Game = Game.E
             kitchen = false
             return Outcome(foul, true, null, -1)
         }
-        if (g == null && pottedObj.isNotEmpty()) {
-            val mine = groupOf(pottedObj[0])!!
+        // with every shot called, a ball that drops anywhere else stays down but earns nothing
+        val counted = if (callAll) pottedObj.filter { world.balls[it].pocket == called } else pottedObj
+        if (g == null && counted.isNotEmpty()) {
+            val mine = groupOf(counted[0])!!
             groups[me] = mine
             groups[opp] = if (mine == Group.SOLIDS) Group.STRIPES else Group.SOLIDS
             return Outcome(null, false, mine, -1)
         }
-        if (g != null && ownPotted > 0) return Outcome(null, false, null, -1)
+        if (g != null && counted.any { groupOf(it) == g }) return Outcome(null, false, null, -1)
         current = opp
         return Outcome(null, true, null, -1)
     }

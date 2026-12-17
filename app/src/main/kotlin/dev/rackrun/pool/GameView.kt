@@ -59,10 +59,10 @@ import kotlin.random.Random
 
 /** The whole game: menu, cue workshop, settings and the table, drawn on one canvas. */
 class GameView(private val act: Activity) : View(act) {
-    private enum class Screen { MENU, CUES, SETTINGS, OPPONENTS, PLAYER, LOOK, REPLAYS, CREDITS, GAME, DRILLS, NEARBY, TOURNEY }
+    private enum class Screen { MENU, CUES, SETTINGS, OPPONENTS, PLAYER, LOOK, REPLAYS, CREDITS, GAME, DRILLS, NEARBY, TOURNEY, FRIENDS, WATCH, CALL }
     private enum class Phase { AIM, STRIKE, MOVING, AI_THINK, AI_AIM, OVER }
 
-    private class Btn(val r: RectF, val label: String, val kind: Int, val sel: Boolean, val color: Int, val on: () -> Unit)
+    private class Btn(val r: RectF, val label: String, val kind: Int, val sel: Boolean, val color: Int, val on: () -> Unit, val art: ((Canvas, Boolean) -> Unit)? = null)
 
     private val store = Store(act)
 
@@ -203,6 +203,9 @@ class GameView(private val act: Activity) : View(act) {
     private var scratchPlayed = false
     private var clapPlayed = false
     private var clapWow = 0
+
+    /** The shot now running wins the frame: the applause is for that, and starts as the last ball drops. */
+    private var clapFrame = false
     private var clapVol = 0.45f
     private var clapPraise = ""
     /** A word of praise for a good shot, which fades out. */
@@ -274,7 +277,6 @@ class GameView(private val act: Activity) : View(act) {
     private var tableFelt = -1
     private var tableSc = 0f
     private var skin: BallSkin? = null
-    private var menuSkin: BallSkin? = null
 
     /** The ball on, shown beside the clock in snooker. */
     private var onSkin: BallSkin? = null
@@ -284,7 +286,6 @@ class GameView(private val act: Activity) : View(act) {
     /** The small balls of a break, on the snooker name cards. */
     private var potSkin: BallSkin? = null
     private val potIcons = Array(BALLS) { Ball(it) }
-    private val menuBalls = arrayOf(Ball(8), Ball(3), Ball(11))
     private val powerRect = RectF()
     private val wheelRect = RectF()
 
@@ -344,7 +345,6 @@ class GameView(private val act: Activity) : View(act) {
     init {
         Phys.cloth = store.cloth
         isHapticFeedbackEnabled = true
-        for (b in menuBalls) b.rotate(rng.nextFloat() - 0.5f, rng.nextFloat() - 0.5f, 0f)
     }
 
     // ------------------------------------------------------------------ host hooks
@@ -359,9 +359,12 @@ class GameView(private val act: Activity) : View(act) {
             Screen.TOURNEY -> when {
                 tourPick >= 0 -> tourPick = -1
                 tourGuest != null -> leaveTourAsGuest()
-                else -> { store.save(); screen = Screen.MENU }
+                else -> { store.save(); screen = Screen.FRIENDS }
             }
-            Screen.CUES, Screen.SETTINGS, Screen.OPPONENTS, Screen.REPLAYS, Screen.DRILLS -> {
+            Screen.REPLAYS -> screen = Screen.WATCH
+            Screen.CALL -> screen = callFrom
+            Screen.OPPONENTS -> { store.save(); screen = if (oppPick > 0) Screen.WATCH else Screen.MENU }
+            Screen.CUES, Screen.SETTINGS, Screen.DRILLS, Screen.FRIENDS, Screen.WATCH -> {
                 store.save()
                 screen = Screen.MENU
             }
@@ -491,6 +494,20 @@ class GameView(private val act: Activity) : View(act) {
 
     private fun oppName(i: Int): String = store.oppNames[i] ?: AiProfile.ROSTER[i].name
 
+    /** Calling the pocket in the match being played, as in [Store.call]. It stays with the match to its end. */
+    private var matchCall = 0
+
+    /** The screen the choice of rule was opened from. */
+    private var callFrom = Screen.MENU
+
+    /** Begins a new game of [kind] with [start]; 8-ball is played by the rule last chosen. */
+    private fun newGame(kind: Int = store.kind, start: () -> Unit) {
+        matchCall = if (kind == 0) store.call else 0
+        start()
+    }
+
+    private fun callText(call: Int) = arrayOf("any pocket", "call the 8", "call every shot")[call.coerceIn(0, 2)]
+
     /** Starts a new match in the format chosen in settings. */
     private fun startGame(m: Mode) {
         lastByAi = false
@@ -566,7 +583,7 @@ class GameView(private val act: Activity) : View(act) {
         } else {
             phase = Phase.AIM
         }
-        toast(if (lagBoth) "Lag together: down to the far cushion and back" else "${nameOf(seat)} to lag: down to the far cushion and back")
+        toast(if (lagBoth) "Both roll for the break: down to the far cushion and back" else "${nameOf(seat)} rolls for the break: down to the far cushion and back")
     }
 
     /** Plays a lag at the given fraction of the cue's top speed on a copy of the table; returns where the ball stops and the furthest it got. */
@@ -648,7 +665,7 @@ class GameView(private val act: Activity) : View(act) {
     /** Lane names, results and the first player's resting ball, drawn over the empty table during the lag. */
     private fun drawLag(c: Canvas) {
         val r = Table.R * sc
-        txt(c, "LAG FOR THE BREAK", ox + Table.W * sc / 2, oy + 5f * u, 3.6f * u, Pal.GOLD, Paint.Align.CENTER)
+        txt(c, "ROLL FOR THE BREAK", ox + Table.W * sc / 2, oy + 5f * u, 3.6f * u, Pal.GOLD, Paint.Align.CENTER)
         txt(c, "Down to the far cushion and back. Closest to the near cushion breaks.", ox + Table.W * sc / 2, oy + 9.6f * u, 2.3f * u, Pal.alpha(Pal.TEXT, 210), Paint.Align.CENTER, false)
         for (s in 0..1) {
             val ly = oy + laneY(s) * sc
@@ -670,7 +687,7 @@ class GameView(private val act: Activity) : View(act) {
             val l = vw / 2 - w / 2
             panel(c, l, 42f * u, l + w, 62f * u, 3f * u)
             val win = lagWinner()
-            txt(c, if (win < 0) "Dead level: toss for the break" else "${nameOf(win)} wins the lag and breaks", vw / 2, 49.5f * u, 4.4f * u, Pal.GOLD, Paint.Align.CENTER, maxW = w - 6f * u)
+            txt(c, if (win < 0) "Dead level: toss for the break" else "${nameOf(win)} was nearest and breaks", vw / 2, 49.5f * u, 4.4f * u, Pal.GOLD, Paint.Align.CENTER, maxW = w - 6f * u)
             txt(c, "tap to continue", vw / 2, 57f * u, 2.4f * u, Pal.DIM, Paint.Align.CENTER, false)
         }
     }
@@ -1018,7 +1035,7 @@ class GameView(private val act: Activity) : View(act) {
             val sv = saved[k]
             btn(il + 3f * u + (k % cols) * (w + gap), 14f * u + (k / cols) * 8.3f * u, w, 7.2f * u, sv.title) { watchSaved(sv) }
         }
-        if (saved.isEmpty() && savedTab == 0) btn(vw / 2 - 20f * u, 66f * u, 40f * u, 10f * u, "Play a frame", K_PRIMARY) { watch = false; startGame(Mode.VS_AI) }
+        if (saved.isEmpty() && savedTab == 0) btn(vw / 2 - 20f * u, 66f * u, 40f * u, 10f * u, "Play a frame", K_PRIMARY) { newGame { watch = false; startGame(Mode.VS_AI) } }
     }
 
     private fun drawReplays(c: Canvas) {
@@ -1142,7 +1159,7 @@ class GameView(private val act: Activity) : View(act) {
         world.rack(net?.let { Random(it.seed * 7919L + it.frame++ * 104729L) } ?: rng, kind)
         d?.place(world, rng)
         rackSound(lag < 0 && (d == null || d.fullRack))
-        game = EightBall(m, net?.callPocket ?: store.callPocket, kind)
+        game = (net?.call ?: tour?.call ?: matchCall).let { EightBall(m, it >= 1, kind, it == 2) }
         game.missRule = net?.missRule ?: store.missRule
         drillShots = 0
         drillFouls = 0
@@ -1176,7 +1193,11 @@ class GameView(private val act: Activity) : View(act) {
             lagTurn(0)
             return
         }
-        toast(if (d != null) d.goal + (if (drillTimed) ": the clock starts with your first shot" else "") else if (m == Mode.PRACTICE) "Practice: drag the cue ball anywhere" else "${nameOf(game.current)} breaks")
+        toast(if (d != null) d.goal + (if (drillTimed) ": the clock starts with your first shot" else "") else if (m == Mode.PRACTICE) "Practice: drag the cue ball anywhere" else {
+            // a match with pockets called says so as it starts; it is the only place some players can see it
+            val rule = if (game.game == Game.EIGHT && game.callPocket && frames[0] + frames[1] == 0) "  ·  " + callText(if (game.callAll) 2 else 1) else ""
+            "${nameOf(game.current)} breaks$rule"
+        })
         startTurn()
     }
 
@@ -1417,7 +1438,8 @@ class GameView(private val act: Activity) : View(act) {
         var seed = 0
         var frame = 0
         var breaker = 0
-        var callPocket = false
+        /** Calling the pocket, as in [Store.call]. */
+        var call = 0
         var missRule = false
         var breakRule = 0
         /** The host's table speed: both phones play on it, whatever their own setting. */
@@ -1454,7 +1476,7 @@ class GameView(private val act: Activity) : View(act) {
     private fun closeNearby() {
         nearby?.stop()
         nbState = 0
-        screen = Screen.MENU
+        screen = Screen.FRIENDS
     }
 
     private fun me(): Net.Hello = Net.Hello(store.p1, store.faces[0], store.faceBg[0], myCue)
@@ -1530,15 +1552,15 @@ class GameView(private val act: Activity) : View(act) {
                 n.heard = true
                 if (n.host) {
                     n.kind = store.kind; n.format = store.format; n.seed = rng.nextInt(1_000_000)
-                    n.breaker = rng.nextInt(2); n.callPocket = store.callPocket; n.missRule = store.missRule; n.breakRule = store.breakRule and 1; n.cloth = store.cloth
-                    n.link.send(Net.go(Net.Go(n.kind, n.format, n.seed, n.breaker, n.callPocket, n.breakRule, n.cloth, n.missRule)))
+                    n.breaker = rng.nextInt(2); n.call = matchCall; n.missRule = store.missRule; n.breakRule = store.breakRule and 1; n.cloth = store.cloth
+                    n.link.send(Net.go(Net.Go(n.kind, n.format, n.seed, n.breaker, n.call, n.breakRule, n.cloth, n.missRule)))
                     startNetGame(n)
                 }
             }
             "GO" -> {
                 if (n.host || p.size < 8) return
                 n.kind = p[1].toInt(); n.format = p[2].toInt(); n.seed = p[3].toInt(); n.breaker = p[4].toInt()
-                n.callPocket = p[5] == "1"; n.breakRule = p[6].toInt(); n.cloth = Net.pf(p[7]).coerceIn(-1f, 1f)
+                n.call = p[5].toInt().coerceIn(0, 2); n.breakRule = p[6].toInt(); n.cloth = Net.pf(p[7]).coerceIn(-1f, 1f)
                 n.missRule = p.getOrNull(8) == "1"
                 startNetGame(n)
             }
@@ -1635,16 +1657,19 @@ class GameView(private val act: Activity) : View(act) {
                 }
                 val names = listOf("Single", "Best of 3", "Best of 5", "Best of 7", "2 in a row")
                 val fw = (w - 4f * gap) / 5f
-                for (k in names.indices) btn(x + k * (fw + gap), 53f * u, fw, 7f * u, names[k], K_CHIP, store.format == k) {
+                for (k in names.indices) btn(x + k * (fw + gap), 50.5f * u, fw, 7f * u, names[k], K_CHIP, store.format == k) {
                     if (nbState == 0) { store.format = k; store.save() }
                 }
+                if (store.kind == 0) ruleButton(x, 64f * u, w) { nbState == 0 }
             }
             when (nbState) {
                 0 -> btn(x, bottom - pad - 11f * u, w, 11f * u, "Start hosting", K_PRIMARY) {
                     nbStatus = ""
                     if (nbWay == 1 && !nb.btAllowed()) { nbStatus = "Allow Moonrack to use nearby devices, then tap again"; return@btn }
-                    nbState = 1
-                    if (nbWay == 0) nb.hostWifi(store.p1) else nb.hostBt()
+                    newGame {
+                        nbState = 1
+                        if (nbWay == 0) nb.hostWifi(store.p1) else nb.hostBt()
+                    }
                 }
                 1 -> btn(x, bottom - pad - 11f * u, w, 11f * u, "Stop waiting") { nb.stop(); nbState = 0; nbStatus = "" }
             }
@@ -1738,12 +1763,13 @@ class GameView(private val act: Activity) : View(act) {
                 txt(c, if (nbState == 2) "Looking…" else "Games hosted nearby will appear here", rx, 64f * u, 2.8f * u, Pal.DIM, Paint.Align.CENTER, false, tw)
             }
             if (k == 0 && nbState != 2) {
-                txt(c, "GAME", tx, 35.2f * u, 2.2f * u, Pal.DIM)
-                txt(c, "MATCH", tx, 51.2f * u, 2.2f * u, Pal.DIM)
+                txt(c, "GAME", tx, 34.8f * u, 2.8f * u, Pal.DIM)
+                txt(c, "MATCH", tx, 48.3f * u, 2.8f * u, Pal.DIM)
+                if (store.kind == 0) txt(c, "POCKETS", tx, 61.8f * u, 2.8f * u, Pal.DIM)
                 // what the friend will be joining, in one line where the card would be empty
                 if (nbStatus.isEmpty()) {
                     val what = arrayOf("8-ball", "9-ball", "Snooker")[store.kind.coerceIn(0, 2)] + "  ·  " + formatName(store.format).lowercase()
-                    txt(c, "$what  ·  played on this phone's table speed", x + cw / 2f, 71f * u, 2.6f * u, Pal.DIM, Paint.Align.CENTER, false, tw)
+                    txt(c, "$what  ·  played on this phone's table speed", x + cw / 2f, (if (store.kind == 0) 78.2f else 71f) * u, 2.8f * u, Pal.DIM, Paint.Align.CENTER, false, tw)
                 }
             }
         }
@@ -1759,7 +1785,7 @@ class GameView(private val act: Activity) : View(act) {
 
     /** A tournament match being played on this phone: who sits where, and where the result goes. */
     private class TourPlay(
-        val id: Int, val names: Array<String>, val ai: IntArray, val kind: Int, val format: Int,
+        val id: Int, val names: Array<String>, val ai: IntArray, val kind: Int, val format: Int, val call: Int,
         /** Seat 0 is the match's second player: a person always takes seat 0 against a computer. */
         val flip: Boolean,
         /** The host's link, when this phone plays a match sent by another phone. */
@@ -1893,17 +1919,18 @@ class GameView(private val act: Activity) : View(act) {
     private fun tourDone(t: Tournament) {
         if (t.champion >= 0) {
             toast("${t.name(t.champion)} wins the tournament!")
-            sfx.crowd(Sfx.APPLAUSE, 0.8f)
+            // a match just won on this phone is being applauded already
+            if (screen != Screen.GAME) sfx.crowd(Sfx.APPLAUSE, 0.8f)
         }
     }
 
     /** Plays match [m] on this phone; [remote] is the host's link when the host sent it. */
-    private fun playTourMatch(id: Int, names: Array<String>, ai: IntArray, kind: Int, format: Int, remote: Link?) {
+    private fun playTourMatch(id: Int, names: Array<String>, ai: IntArray, kind: Int, format: Int, call: Int, remote: Link?) {
         // a person sits in the first seat against a computer
         val flip = ai[0] >= 0 && ai[1] < 0
         val n = if (flip) arrayOf(names[1], names[0]) else names
         val a = if (flip) intArrayOf(ai[1], ai[0]) else ai
-        tour = TourPlay(id, n, a, kind, format, flip, remote)
+        tour = TourPlay(id, n, a, kind, format, call, flip, remote)
         drill = null
         watch = a[0] >= 0 && a[1] >= 0
         startGame(if (a[0] >= 0 || a[1] >= 0) Mode.VS_AI else Mode.TWO_PLAYER)
@@ -1938,7 +1965,7 @@ class GameView(private val act: Activity) : View(act) {
         val seed = rng.nextInt()
         thread(isDaemon = true) {
             val f = try {
-                Tournament.simulate(Game.values()[t.kind], t.format, AiProfile.ROSTER[a], AiProfile.ROSTER[b], Random(seed)) { tourney !== t }
+                Tournament.simulate(Game.values()[t.kind], t.format, AiProfile.ROSTER[a], AiProfile.ROSTER[b], Random(seed), t.call) { tourney !== t }
             } catch (e: Exception) {
                 null
             }
@@ -1955,7 +1982,7 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     private fun startTourney() {
-        val t = Tournament(tourSetup.toList(), tourKind, tourFormat, rng.nextInt())
+        val t = Tournament(tourSetup.toList(), tourKind, tourFormat, rng.nextInt(), matchCall)
         tourney = t
         tourSetup.clear()
         tourPick = -1
@@ -1994,7 +2021,7 @@ class GameView(private val act: Activity) : View(act) {
             "TM" -> {
                 if (p.size < 8 || tour != null) return
                 val id = p[1].toInt()
-                playTourMatch(id, arrayOf(p[4], p[6]), intArrayOf(p[5].toInt(), p[7].toInt()), p[2].toInt(), p[3].toInt(), l)
+                playTourMatch(id, arrayOf(p[4], p[6]), intArrayOf(p[5].toInt(), p[7].toInt()), p[2].toInt(), p[3].toInt(), p.getOrNull(8)?.toIntOrNull()?.coerceIn(0, 2) ?: 0, l)
                 toast("A match from $tourHostName: ${p[4]} v ${p[6]}")
             }
             "BYE" -> tourGuestGone("$tourHostName ended the tournament")
@@ -2018,7 +2045,7 @@ class GameView(private val act: Activity) : View(act) {
         l.send("BYE")
         postDelayed({ l.close() }, 300)
         tourGuest = null
-        screen = Screen.MENU
+        screen = Screen.FRIENDS
     }
 
     // ---- the screen
@@ -2090,7 +2117,7 @@ class GameView(private val act: Activity) : View(act) {
                 m.where = "here"
                 val ea = t.entrants[m.a]
                 val eb = t.entrants[m.b]
-                playTourMatch(m.id, arrayOf(ea.name, eb.name), intArrayOf(ea.ai, eb.ai), t.kind, t.format, null)
+                playTourMatch(m.id, arrayOf(ea.name, eb.name), intArrayOf(ea.ai, eb.ai), t.kind, t.format, t.call, null)
             }
             if (bothAi) go("Play it out", 0) { simulateTour(t, m) }
             for (ph in tourPhones) if (ph.match < 0) go("On " + ph.name, 0) {
@@ -2098,7 +2125,7 @@ class GameView(private val act: Activity) : View(act) {
                 m.where = ph.name
                 val ea = t.entrants[m.a]
                 val eb = t.entrants[m.b]
-                ph.link.send(listOf("TM", m.id, t.kind, t.format, Net.clean(ea.name), ea.ai, Net.clean(eb.name), eb.ai).joinToString("\t"))
+                ph.link.send(listOf("TM", m.id, t.kind, t.format, Net.clean(ea.name), ea.ai, Net.clean(eb.name), eb.ai, t.call).joinToString("\t"))
                 tourBroadcast()
             }
         } else if (t.champion >= 0) go("New tournament", K_PRIMARY) { endTourney() }
@@ -2110,7 +2137,7 @@ class GameView(private val act: Activity) : View(act) {
     private fun uiTourSetup() {
         val right = vw - ir - 3f * u
         btn(right - 30f * u, 3f * u, 30f * u, 8f * u, "Make the draw", if (tourSetup.size >= 2) K_PRIMARY else K_CHIP) {
-            if (tourSetup.size >= 2) startTourney() else toast("A tournament needs two players at least")
+            if (tourSetup.size >= 2) newGame(tourKind) { startTourney() } else toast("A tournament needs two players at least")
         }
         val x = il + 3f * u
         val colW = vw / 2f - 2f * u - x
@@ -2149,6 +2176,7 @@ class GameView(private val act: Activity) : View(act) {
         for (k in 0..2) btn(rx + k * (kw + gap), 18f * u, kw, rowH, arrayOf("8-Ball", "9-Ball", "Snooker")[k], K_CHIP, tourKind == k) { tourKind = k }
         val fw = (rw - 3f * gap) / 4f
         for (f in 0..3) btn(rx + f * (fw + gap), 34f * u, fw, rowH, formatName(f), K_CHIP, tourFormat == f) { tourFormat = f }
+        if (tourKind == 0) ruleButton(rx, 50f * u, rw) { true }
     }
 
     private fun drawTourney(c: Canvas) {
@@ -2169,13 +2197,15 @@ class GameView(private val act: Activity) : View(act) {
             val x = il + 3f * u
             txt(c, "PLAYERS  ·  ${tourSetup.size} OF 8", x, 16f * u, 2.4f * u, Pal.DIM)
             val rx = vw / 2f + 2f * u
-            txt(c, "GAME", rx, 16f * u, 2.4f * u, Pal.DIM)
-            txt(c, "MATCHES", rx, 32f * u, 2.4f * u, Pal.DIM)
+            txt(c, "GAME", rx, 15.8f * u, 2.8f * u, Pal.DIM)
+            txt(c, "MATCHES", rx, 31.8f * u, 2.8f * u, Pal.DIM)
+            val rule = tourKind == 0
+            if (rule) txt(c, "POCKETS", rx, 47.8f * u, 2.8f * u, Pal.DIM)
             // what the draw will be, in a card filling the rest of the column
             val n = tourSetup.size
-            val top = 48f * u
+            val top = (if (rule) 63.5f else 48f) * u
             // as tall as it needs, and level with the add row once the list reaches past it
-            val bottom = max(top + 34f * u, tourRowY(min(n, 7)) + tourRowH())
+            val bottom = max(top + (if (rule) 30.5f else 34f) * u, tourRowY(min(n, 7)) + tourRowH())
             panel(c, rx, top, right, bottom, 3f * u)
             txt(c, "THE DRAW", rx + 3.5f * u, top + 5f * u, 2.4f * u, Pal.DIM)
             val size = if (n <= 2) 2 else if (n <= 4) 4 else 8
@@ -2183,12 +2213,13 @@ class GameView(private val act: Activity) : View(act) {
             val summary = if (n < 2) "Add at least two players" else "$n players  ·  starts with $first" + if (size - n > 0) "  ·  ${size - n} bye${if (size - n > 1) "s" else ""}" else ""
             txt(c, summary, rx + 3.5f * u, top + 11.5f * u, 3.6f * u, Pal.TEXT, maxW = right - rx - 7f * u)
             val tw = right - rx - 7f * u
-            var yy = top + 19f * u
-            yy = para(c, "A random draw. Byes are spread across both halves, so nobody gets two.", rx + 3.5f * u, yy, 2.8f * u, Pal.DIM, tw) + 1f * u
+            var yy = top + (if (rule) 18.5f else 19f) * u
+            // with the pockets to choose there is room for the more useful of the two
+            if (!rule) yy = para(c, "A random draw. Byes are spread across both halves, so nobody gets two.", rx + 3.5f * u, yy, 2.8f * u, Pal.DIM, tw) + 1f * u
             para(c, "Several matches can go on at once: play one here, send one to a friend's phone that joined over Wi-Fi, and let two computer players play theirs out.", rx + 3.5f * u, yy, 2.8f * u, Pal.DIM, tw)
             return
         }
-        txt(c, arrayOf("8-ball", "9-ball", "Snooker")[t.kind.coerceIn(0, 2)] + "  ·  " + formatName(t.format).lowercase(), il + 62f * u, 7f * u, 3f * u, Pal.DIM, bold = false)
+        txt(c, arrayOf("8-ball", "9-ball", "Snooker")[t.kind.coerceIn(0, 2)] + "  ·  " + formatName(t.format).lowercase() + (if (t.kind == 0) "  ·  " + callText(t.call) else ""), il + 62f * u, 7f * u, 3f * u, Pal.DIM, bold = false)
         val box = RectF()
         val nb = RectF()
         for (r in 0 until t.rounds) {
@@ -2315,7 +2346,7 @@ class GameView(private val act: Activity) : View(act) {
     private fun snapshot(fresh: Boolean): String {
         val g = game
         val f = listOf(
-            "R1", mode.ordinal, if (watch) 1 else 0, g.game.ordinal, matchFormat, if (g.callPocket) 1 else 0,
+            "R1", mode.ordinal, if (watch) 1 else 0, g.game.ordinal, matchFormat, if (g.callAll) 2 else if (g.callPocket) 1 else 0,
             frames[0], frames[1], streakOf, streak, breaker, store.opp, store.watchA, store.watchB, if (fresh) 1 else 0,
             g.scores[0], g.scores[1], g.breakPts, if (g.colourOn) 1 else 0, g.current,
             g.groups[0]?.ordinal ?: -1, g.groups[1]?.ordinal ?: -1,
@@ -2339,19 +2370,27 @@ class GameView(private val act: Activity) : View(act) {
         if (keep != store.resume) { store.resume = keep; store.save() }
     }
 
-    /** What the Continue button says: the game and who is in it. */
-    private fun resumeTitle(): String? {
+    /** A game waiting for Continue: who is in it (the opponent alone, or both), its rule, and how to draw the faces. */
+    private class Waiting(val names: List<String>, val rule: String, val faces: List<(Canvas, Float, Float, Float) -> Unit>) {
+        fun line(most: Int): String {
+            val n = names.map { if (it.length > most) it.take(most - 1).trimEnd() + "…" else it }
+            return (if (n.size == 1) "v ${n[0]}" else "${n[0]} v ${n[1]}") + rule
+        }
+    }
+
+    private fun waitingGame(): Waiting? {
         val p = store.resume?.split("\t") ?: return null
         if (p.size < 26 || p[0] != "R1") return null
-        val kind = arrayOf("8-ball", "9-ball", "Snooker")[p[3].toIntOrNull()?.coerceIn(0, 2) ?: 0]
-        val vs = when {
-            // surnames, as the Watching field has them
-            p[2] == "1" -> oppName(p[12].toInt().coerceIn(0, AiProfile.ROSTER.size - 1)).substringAfterLast(' ') + " v " +
-                oppName(p[13].toInt().coerceIn(0, AiProfile.ROSTER.size - 1)).substringAfterLast(' ')
-            p[1] == Mode.VS_AI.ordinal.toString() -> "v " + oppName(p[11].toInt().coerceIn(0, AiProfile.ROSTER.size - 1))
-            else -> "pass & play"
+        fun who(field: Int) = (p[field].toIntOrNull() ?: 0).coerceIn(0, AiProfile.ROSTER.size - 1)
+        fun face(i: Int) = { c: Canvas, x: Float, y: Float, r: Float -> oppAvatar(c, i, x, y, r) }
+        fun human(i: Int) = { c: Canvas, x: Float, y: Float, r: Float -> humanAvatar(c, i, x, y, r) }
+        // 8-ball says how its pockets are called: it goes on by the rule it was started with
+        val rule = if (p[3] == "0") "  ·  " + callText(p[5].toIntOrNull() ?: 0) else ""
+        return when {
+            p[2] == "1" -> Waiting(listOf(surname(who(12)), surname(who(13))), rule, listOf(face(who(12)), face(who(13))))
+            p[1] == Mode.VS_AI.ordinal.toString() -> Waiting(listOf(oppName(who(11))), rule, listOf(face(who(11))))
+            else -> Waiting(listOf(store.p1, store.p2), rule, listOf(human(0), human(1)))
         }
-        return "$kind  ·  $vs"
     }
 
     /** Puts the kept game back on the table, at the start of the turn it was left on. */
@@ -2369,6 +2408,8 @@ class GameView(private val act: Activity) : View(act) {
             store.watchA = p[12].toInt().coerceIn(0, AiProfile.ROSTER.size - 1)
             store.watchB = p[13].toInt().coerceIn(0, AiProfile.ROSTER.size - 1)
             net = null; tour = null; drill = null
+            // the pocket is called as it was agreed for that match, in this frame and the ones after it
+            matchCall = p[5].toInt().coerceIn(0, 2)
             startGame(m)
             // the match as it stood
             matchFormat = p[4].toInt()
@@ -2382,7 +2423,7 @@ class GameView(private val act: Activity) : View(act) {
                 return
             }
             startFrame(m)
-            val g = EightBall(m, p[5] == "1", Game.values()[kind])
+            val g = EightBall(m, p[5] != "0", Game.values()[kind], p[5] == "2")
             g.scores[0] = p[15].toInt(); g.scores[1] = p[16].toInt()
             g.breakPts = p[17].toInt()
             g.colourOn = p[18] == "1"
@@ -2535,7 +2576,7 @@ class GameView(private val act: Activity) : View(act) {
             return
         }
         if (game.needsCall(world) && game.calledPocket < 0) {
-            toast("Tap a pocket to call the 8-ball")
+            toast(if (game.onEight(world)) "Tap a pocket to call the 8-ball" else "Tap the pocket you are playing for")
             power = 0f
             return
         }
@@ -2759,6 +2800,7 @@ class GameView(private val act: Activity) : View(act) {
         letPlayed = false
         clapAt = -1f
         clapPlayed = false
+        clapFrame = false
         scratchAt = -1f
         scratchPlayed = false
         groupAt = -1f
@@ -2812,6 +2854,8 @@ class GameView(private val act: Activity) : View(act) {
                 val b = sim.balls[i]
                 if (b.potted) {
                     down[i] = true
+                    // with every shot called, a ball in another pocket earns nothing
+                    if (game.callAll && b.pocket != game.calledPocket) continue
                     pots++
                     if (potT < 0f) {
                         potT = t
@@ -2869,6 +2913,12 @@ class GameView(private val act: Activity) : View(act) {
         }
         if (pots > 0) {
             clapAt = world.time + max(0f, potT - CLAP_LEAD)
+            clapFrame = !spoiled && when (game.game) {
+                Game.EIGHT -> down[8]
+                Game.NINE -> down[9]
+                // the last black, unless it levels the scores and is put back on its spot
+                else -> down[21] && (1..20).all { world.balls[it].potted } && game.scores[game.current] + 7 != game.scores[1 - game.current]
+            }
             if (game.breakShot) {
                 clapWow = 0
                 clapVol = 0.5f + 0.1f * pots
@@ -2880,7 +2930,7 @@ class GameView(private val act: Activity) : View(act) {
                 // cue ball round to an easy next ball
                 val hard = clapWow == 0 && firstPot >= 0 && potEase(world, firstPot, sim.balls[firstPot].pocket) < 0.42f
                 val shape = clapWow == 0 && !hard && !spoiled && run / tableScale() > 0.55f && nextEase(sim, firstPot) > 1.6f
-                if (clapWow == 0 && !hard && !shape) {
+                if (clapWow == 0 && !hard && !shape && !clapFrame) {
                     clapAt = -1f
                     return
                 }
@@ -2983,7 +3033,7 @@ class GameView(private val act: Activity) : View(act) {
 
     private fun crowdReact(o: Outcome, shooter: Int, wasBreak: Boolean, pots: List<Int>, firstHit: Int) {
         if (mode == Mode.PRACTICE) return
-        if (o.winner >= 0) return // the result card needs no extra sound
+        if (o.winner >= 0) return // the end of a frame has its own applause: see [carryOn]
         if (o.foul != null) {
             if (!scratchPlayed) sfx.crowd(Sfx.SIGH, 0.35f)
             return
@@ -3042,7 +3092,9 @@ class GameView(private val act: Activity) : View(act) {
         val wasBreak = game.breakShot
         val pots = world.log.potted.filter { it != 0 }
         val firstHit = world.log.firstHit
+        val called = game.calledPocket
         val o = game.resolve(world, strikeTable)
+        val astray = game.callAll && o.foul == null && o.winner < 0 && o.turnChanged && !wasBreak && called >= 0 && pots.any { it != 8 }
         letAt = -1f
         clapAt = -1f
         scratchAt = -1f
@@ -3054,13 +3106,17 @@ class GameView(private val act: Activity) : View(act) {
         }
         if (world.balls[0].potted) game.placeCueDefault(world)
         announce(o, shooter)
+        if (astray) toast("Not the called pocket. ${nameOf(game.current)} to shoot")
         carryOn(o, wasBreak)
     }
 
     /** After the rules have spoken: the frame is over, or the next turn starts. */
     private fun carryOn(o: Outcome, wasBreak: Boolean) {
         if (o.winner >= 0) {
+            // the end of a rack is applauded, unless that began as the winning ball dropped
+            val heard = clapFrame && clapPlayed && rush < 0
             rush = -1
+            if (mode != Mode.PRACTICE && !heard) sfx.crowd(Sfx.APPLAUSE, 1f)
             phase = Phase.OVER
             overReason = if (game.snooker) "${o.foul?.let { "$it  ·  " } ?: ""}${game.scores[o.winner]} to ${game.scores[1 - o.winner]}"
             else o.foul ?: if (!game.nine) "8-ball potted" else if (wasBreak) "Golden break: the 9 on the break" else "9-ball potted"
@@ -3170,7 +3226,6 @@ class GameView(private val act: Activity) : View(act) {
             sfx.click()
         }
         if (screen != Screen.GAME) {
-            for (i in menuBalls.indices) menuBalls[i].rotate(dt * (0.5f + i * 0.15f), dt * (0.35f - i * 0.2f), dt * 0.1f)
             return
         }
         if (paused) return
@@ -3199,7 +3254,7 @@ class GameView(private val act: Activity) : View(act) {
             clapAt = -1f
             clapPlayed = true
             when {
-                clapWow >= 2 -> sfx.crowd(Sfx.APPLAUSE, 1f)
+                clapFrame || clapWow >= 2 -> sfx.crowd(Sfx.APPLAUSE, 1f)
                 clapWow == 1 -> sfx.crowd(Sfx.APPLAUSE, 0.8f)
                 else -> sfx.crowd(Sfx.CLAP, clapVol)
             }
@@ -3332,9 +3387,13 @@ class GameView(private val act: Activity) : View(act) {
                 // a curve shot: the butt of the cue comes up as the aim settles
                 elev = s.elev * k
                 power = ((aiT - 1.25f) / 0.45f).coerceIn(0f, 1f) * sliderOf(s.speedFrac)
+                // the pocket is named while the shot is being lined up
+                if (game.needsCall(world)) {
+                    // with every shot called, a safety names no pocket
+                    game.calledPocket = if (game.callAll && !game.onEight(world)) s.pocket.coerceIn(-1, 5) else s.pocket.coerceIn(0, 5)
+                }
                 // an over-hit is held a little longer, so the tremble is seen before the cue goes through
                 if (aiT > (if (s.speedFrac > 1f) 2.5f else 1.8f)) {
-                    if (game.needsCall(world)) game.calledPocket = s.pocket.coerceIn(0, 5)
                     beginStrike(s.angle + (if (net != null) 0f else shakeNow()), s.speedFrac, s.side, s.top, s.elev)
                     elev = 0f
                 }
@@ -3361,6 +3420,9 @@ class GameView(private val act: Activity) : View(act) {
         when (screen) {
             Screen.MENU -> uiMenu()
             Screen.CUES -> uiCues()
+            Screen.FRIENDS -> uiFriends()
+            Screen.WATCH -> uiWatch()
+            Screen.CALL -> uiCall()
             Screen.SETTINGS -> uiSettings()
             Screen.OPPONENTS -> uiOpponents()
             Screen.PLAYER -> uiPlayer()
@@ -3374,86 +3436,455 @@ class GameView(private val act: Activity) : View(act) {
         }
     }
 
-    /**
-     * The home screen's grid: equal margins, a block of buttons and the cue card with a gutter
-     * between. out = x, block width, card x, card width, main column width, side column width.
-     */
-    private fun menuLayout(out: FloatArray) {
-        val m = 8f * u
-        val total = vw - il - ir - 2f * m
-        val card = total * 0.42f
-        val block = total - card - 6f * u
-        out[0] = il + m
-        out[1] = block
-        out[2] = vw - ir - m - card
-        out[3] = card
-        out[5] = 34f * u
-        out[4] = block - out[5] - 2f * u
+    // ------------------------------------------------------------------ the home screen
+
+    /** The margins shared by the home screen, its two sub-screens and the settings. */
+    private fun frameX(): Float = il + 8f * u
+    private fun frameW(): Float = vw - il - ir - 16f * u
+
+    /** A button that draws itself with [art], told whether it is held down. */
+    private fun art(x: Float, y: Float, w: Float, h: Float, art: (Canvas, Boolean) -> Unit, on: () -> Unit) {
+        btns += Btn(RectF(x, y, x + w, y + h), "", K_ART, false, 0, on, art)
     }
 
-    private val menuLay = FloatArray(6)
+    /** The ground of a card or a button; the chosen one of a group is lit from above and ringed in gold. */
+    private fun card(c: Canvas, x: Float, y: Float, w: Float, h: Float, held: Boolean, sel: Boolean = false, color: Int = Pal.PANEL_HI, rad: Float = 2.4f * u) {
+        if (!sel) {
+            panel(c, x, y, x + w, y + h, rad, if (held) Pal.shade(color, 1.35f) else color)
+            return
+        }
+        fill(0xFF000000.toInt())
+        p.shader = LinearGradient(0f, y, 0f, y + h, 0xFF3E381A.toInt(), 0xFF222A1C.toInt(), Shader.TileMode.CLAMP)
+        c.drawRoundRect(x, y, x + w, y + h, rad, rad, p)
+        stroke(Pal.GOLD, 0.6f * u)
+        c.drawRoundRect(x, y, x + w, y + h, rad, rad, p)
+    }
+
+    private fun goldCard(c: Canvas, x: Float, y: Float, w: Float, h: Float, held: Boolean, rad: Float = 2.4f * u) {
+        fill(if (held) Pal.shade(Pal.GOLD, 0.85f) else Pal.GOLD)
+        c.drawRoundRect(x, y, x + w, y + h, rad, rad, p)
+    }
+
+    /** The largest size up to [most] at which every one of [words] fits in [room]. */
+    private fun oneSize(words: List<String>, most: Float, room: Float): Float {
+        tp.typeface = Pal.bold
+        tp.textSize = most
+        return words.minOf { min(most, most * room / max(1f, tp.measureText(it))) }
+    }
+
+    private val stillBalls = Array(BALLS) { Ball(it).also { b -> b.rotate(0f, 0f, -0.24f) } }
+    private val stillSkins = HashMap<Int, BallSkin>()
+
+    /** A ball standing still with its number facing out, whichever table was last in use. [plain] for snooker's. */
+    private fun stillBall(c: Canvas, id: Int, x: Float, y: Float, r: Float, plain: Boolean = false, shadow: Boolean = true) {
+        if (shadow) {
+            fill(0x50000000)
+            c.drawOval(x - r * 0.8f, y + r * 0.74f, x + r * 0.95f, y + r * 1.14f, p)
+        }
+        val size = (2f * r).roundToInt().coerceAtLeast(4)
+        val look = if (plain) BallSkin.PLAIN else BallSkin.NUMBERED
+        if (stillSkins.size > 16) stillSkins.clear()
+        stillSkins.getOrPut(size * 4 + look) { BallSkin(size, look) }.draw(c, stillBalls[id], x, y)
+    }
+
+    private fun playSign(c: Canvas, x: Float, y: Float, r: Float, color: Int) {
+        fill(color)
+        iconPath.rewind()
+        iconPath.moveTo(x - r * 0.6f, y - r)
+        iconPath.lineTo(x - r * 0.6f, y + r)
+        iconPath.lineTo(x + r, y)
+        iconPath.close()
+        c.drawPath(iconPath, p)
+    }
+
+    private fun gear(c: Canvas, x: Float, y: Float, r: Float, color: Int, ground: Int) {
+        fill(color)
+        for (k in 0 until 8) {
+            c.save()
+            c.rotate(45f * k, x, y)
+            iconPath.rewind()
+            iconPath.moveTo(x + r * 0.6f, y - r * 0.24f)
+            iconPath.lineTo(x + r, y - r * 0.17f)
+            iconPath.lineTo(x + r, y + r * 0.17f)
+            iconPath.lineTo(x + r * 0.6f, y + r * 0.24f)
+            iconPath.close()
+            c.drawPath(iconPath, p)
+            c.restore()
+        }
+        c.drawCircle(x, y, r * 0.74f, p)
+        fill(ground)
+        c.drawCircle(x, y, r * 0.32f, p)
+    }
+
+    private fun eye(c: Canvas, x: Float, y: Float, r: Float, ground: Int) {
+        fill(Pal.TEXT)
+        iconPath.rewind()
+        iconPath.moveTo(x - r, y)
+        iconPath.quadTo(x, y - r * 1.24f, x + r, y)
+        iconPath.quadTo(x, y + r * 1.24f, x - r, y)
+        iconPath.close()
+        c.drawPath(iconPath, p)
+        fill(ground)
+        c.drawCircle(x, y, r * 0.4f, p)
+        fill(Pal.TEXT)
+        c.drawCircle(x, y, r * 0.18f, p)
+    }
+
+    private fun gameName(): String = arrayOf("8-Ball", "9-Ball", "Snooker")[store.kind.coerceIn(0, 2)]
+
+    private fun surname(i: Int) = oppName(i).substringAfterLast(' ')
 
     private fun uiMenu() {
-        menuLayout(menuLay)
-        val x = menuLay[0]
-        val block = menuLay[1]
-        val w = menuLay[4]
-        val sx = x + w + 2f * u
-        val sw = menuLay[5]
-        val h = 11f * u
+        val x = frameX()
+        val w = frameW()
         val gap = 2.5f * u
-        // the game for every mode: tap to switch
-        val gw = (w - 30f * u - 2f * 1.5f * u) / 3f
+        art(x + w - 11f * u, 5f * u, 11f * u, 11f * u, { c, held ->
+            card(c, x + w - 11f * u, 5f * u, 11f * u, 11f * u, held)
+            gear(c, x + w - 5.5f * u, 10.5f * u, 3.4f * u, Pal.TEXT, Pal.PANEL_HI)
+        }) { setTab = TAB_MATCH; screen = Screen.SETTINGS }
+
+        // the game for everything below: tap to switch
+        val gw = (w - 2f * gap) / 3f
         for (k in 0..2) {
-            btn(x + 30f * u + k * (gw + 1.5f * u), 24.6f * u, gw, 6.8f * u, arrayOf("8-Ball", "9-Ball", "Snooker")[k], K_CHIP, store.kind == k) {
-                if (simBusy()) return@btn
+            val a = x + k * (gw + gap)
+            val on = store.kind == k
+            art(a, 19.5f * u, gw, 28.5f * u, { c, held ->
+                card(c, a, 19.5f * u, gw, 28.5f * u, held, on, Pal.PANEL)
+                val m = a + gw / 2f
+                val ids = arrayOf(intArrayOf(11, 8, 3), intArrayOf(1, 9, 2), intArrayOf(1, 21, 20))[k]
+                if (on && k == 0) {
+                    // 8-ball chosen: the balls and the name share a line, to leave room for its rule below
+                    tp.typeface = Pal.bold
+                    tp.textSize = 5.4f * u
+                    val l = m - (27.5f * u + tp.measureText("8-Ball")) / 2f
+                    stillBall(c, ids[0], l + 4.1f * u, 28.5f * u, 3.9f * u)
+                    stillBall(c, ids[2], l + 20.3f * u, 28.5f * u, 3.9f * u)
+                    stillBall(c, ids[1], l + 12.2f * u, 27.4f * u, 5f * u)
+                    txt(c, "8-Ball", l + 27.5f * u, 28.2f * u, 5.4f * u, Pal.GOLD)
+                    return@art
+                }
+                stillBall(c, ids[0], m - 10.4f * u, 31.6f * u, 5f * u, k == 2)
+                stillBall(c, ids[2], m + 10.4f * u, 31.6f * u, 5f * u, k == 2)
+                stillBall(c, ids[1], m, 30.2f * u, 6.4f * u, k == 2)
+                txt(c, arrayOf("8-Ball", "9-Ball", "Snooker")[k], m, 42.6f * u, 5.4f * u, if (on) Pal.GOLD else Pal.TEXT, Paint.Align.CENTER)
+            }) {
+                if (simBusy()) return@art
                 store.kind = k
                 store.save()
             }
+            // over the card, so it gets the taps that land on it
+            if (on && k == 0) ruleButton(a + 2.5f * u, 35.5f * u, gw - 5f * u) { true }
         }
-        var y = 37f * u
-        val waiting = resumeTitle()
+
+        // Play or Continue, and who against
+        val y = 51f * u
+        val h = 21f * u
+        val mid = 61.5f * u
+        val aw = w * 0.31f
+        val pw = w - aw - gap
+        val play = { newGame { watch = false; startGame(Mode.VS_AI) } }
+        val waiting = waitingGame()
         if (waiting != null) {
-            val half = (w - 1.5f * u) / 2f
-            btn(x, y, half, h, "CONTINUE\n$waiting", K_RESUME) { if (!simBusy()) resumeGame() }
-            btn(x + half + 1.5f * u, y, half, h, "Play vs Computer") { watch = false; startGame(Mode.VS_AI) }
-        } else {
-            btn(x, y, w, h, "Play vs Computer", K_PRIMARY) { watch = false; startGame(Mode.VS_AI) }
-        }
-        btn(sx, y, sw, h, "OPPONENT\n" + oppName(store.opp), K_FIELD) { openOpponents(0) }
-        y += h + gap
-        val half = (w - 1.5f * u) / 2f
-        btn(x, y, half, h, "Pass & play") { watch = false; startGame(Mode.TWO_PLAYER) }
-        btn(x + half + 1.5f * u, y, half, h, "Play nearby") { if (simBusy()) return@btn; watch = false; openNearby() }
-        // the match type, for every mode: changed here with a tap as well as in the settings
-        btn(sx, y, sw, h, "MATCH\n" + formatName(store.format), K_FIELD) {
-            store.format = (store.format + 1) % 5
-            store.save()
-        }
-        y += h + gap
-        btn(x, y, w, h, "Computer vs Computer") { openOpponents(1) }
-        btn(sx, y, sw, h, "WATCHING\n" + oppName(store.watchA).substringAfterLast(' ') + " v " + oppName(store.watchB).substringAfterLast(' '), K_FIELD) { openOpponents(1) }
-        y += h + gap
-        if (!localBuild) {
-            // who made it, and where to find them, in small print under the cue card: only in the public build
-            val cx = menuLay[2]
-            val cw = menuLay[3]
-            for (k in 0..2) {
-                val url = arrayOf(MAKER_SITE, MAKER_GITHUB, MAKER_LINKEDIN)[k]
-                btn(makerX(cx, cw, k) - 3.4f * u, 92.2f * u, 6.8f * u, 7.6f * u, "", K_GHOST) { openLink(url) }
+            val nw = w * 0.19f
+            val cw = pw - nw - gap
+            val faces = waiting.faces
+            art(x, y, cw, h, { c, held ->
+                goldCard(c, x, y, cw, h, held)
+                val fx = x + cw - 9.6f * u
+                for (k in faces.indices) faces[k](c, fx - (faces.size - 1 - k) * 8.6f * u, mid, 5.6f * u)
+                val room = cw - 5f * u - 9.6f * u - (faces.size - 1) * 8.6f * u - 5.6f * u - 2f * u
+                txt(c, "Continue", x + 5f * u, 58.9f * u, 7.6f * u, INK, maxW = room)
+                // long names are cut before the line gets too small to read, the rule never
+                var line = waiting.line(99)
+                var n = 20
+                while (n > 4 && oneSize(listOf(line), 3.7f * u, room) < 2.9f * u) line = waiting.line(n--)
+                txt(c, line, x + 5f * u, 66.4f * u, 3.7f * u, INK_SOFT, maxW = room)
+            }) { if (!simBusy()) resumeGame() }
+            val nx = x + cw + gap
+            art(nx, y, nw, h, { c, held ->
+                card(c, nx, y, nw, h, held)
+                txt(c, "New game", nx + nw / 2f, mid, 5.2f * u, Pal.TEXT, Paint.Align.CENTER, maxW = nw - 5f * u)
+            }) { play() }
+        } else art(x, y, pw, h, { c, held ->
+            goldCard(c, x, y, pw, h, held)
+            val line = store.format != 0
+            val cy = if (line) mid - 2.6f * u else mid
+            tp.typeface = Pal.bold
+            tp.textSize = 10f * u
+            val tw = tp.measureText("Play")
+            val l = x + (pw - tw - 9f * u) / 2f
+            playSign(c, l + 2f * u, cy, 3.4f * u, INK)
+            txt(c, "Play", l + 9f * u, cy, 10f * u, INK)
+            if (line) txt(c, formatName(store.format), x + pw / 2f, 67.8f * u, 3.7f * u, INK_SOFT, Paint.Align.CENTER)
+        }) { play() }
+        val ax = x + pw + gap
+        art(ax, y, aw, h, { c, held ->
+            card(c, ax, y, aw, h, held)
+            oppAvatar(c, store.opp, ax + 10f * u, mid, 7f * u)
+            val tx = ax + 19.5f * u
+            val room = aw - 25.7f * u
+            val name = oppName(store.opp)
+            val size = oneSize(listOf(name), 4.8f * u, room)
+            if (size >= 3.9f * u || ' ' !in name) {
+                txt(c, "AGAINST", tx, 57.8f * u, 2.8f * u, Pal.DIM)
+                txt(c, name, tx, 63.8f * u, size, Pal.TEXT)
+            } else {
+                // too long for one line at a size that reads well: two lines
+                txt(c, "AGAINST", tx, 56.6f * u, 2.8f * u, Pal.DIM)
+                txt(c, name.substringBeforeLast(' '), tx, 62.3f * u, 4f * u, Pal.TEXT, maxW = room)
+                txt(c, name.substringAfterLast(' '), tx, 66.8f * u, 4f * u, Pal.TEXT, maxW = room)
+            }
+            txt(c, "›", ax + aw - 2.4f * u, mid - 0.4f * u, 6.4f * u, Pal.DIM, Paint.Align.RIGHT)
+        }) { openOpponents(0) }
+
+        // everything else
+        val labels = listOf("With friends", "Practice", "Watch", "Cues")
+        val tw = (w - 3f * gap) / 4f
+        val size = oneSize(labels, 4.6f * u, tw - 20.5f * u)
+        val ty = 75f * u
+        val th = 17f * u
+        val cy = ty + th / 2f
+        for (k in labels.indices) {
+            val a = x + k * (tw + gap)
+            val px = a + 9f * u
+            art(a, ty, tw, th, { c, held ->
+                card(c, a, ty, tw, th, held)
+                when (k) {
+                    0 -> { humanAvatar(c, 0, px - 3f * u, cy, 3.7f * u); humanAvatar(c, 1, px + 3f * u, cy, 3.7f * u) }
+                    1 -> {
+                        fill(Pal.TEXT)
+                        for (j in 0..2) c.drawCircle(px - 1.1f * u + j * 1.7f * u, cy + u - j * 1.05f * u, 0.34f * u, p)
+                        stillBall(c, 0, px - 4.2f * u, cy + 2.6f * u, 2.3f * u, shadow = false)
+                        stillBall(c, 3, px + 4.2f * u, cy - 2.4f * u, 2.3f * u, shadow = false)
+                    }
+                    2 -> eye(c, px, cy, 5.6f * u, Pal.PANEL_HI)
+                    else -> {
+                        val ang = -0.489f
+                        val len = 15f * u
+                        CueArt.draw(c, myCue, px - cos(ang) * len / 2f, cy - sin(ang) * len / 2f, ang, len, 255, 2.4f)
+                    }
+                }
+                txt(c, labels[k], a + 18f * u, cy, size, Pal.TEXT)
+            }) {
+                when (k) {
+                    0 -> screen = Screen.FRIENDS
+                    1 -> if (!simBusy()) { watch = false; screen = Screen.DRILLS }
+                    2 -> screen = Screen.WATCH
+                    else -> screen = Screen.CUES
+                }
             }
         }
-        // five equal tiles under the block
-        val labels = arrayOf("Practice", "Tournament", "Replays", "Cues", "Settings")
-        val acts = arrayOf<() -> Unit>(
-            { if (!simBusy()) { watch = false; screen = Screen.DRILLS } },
-            { openTourney() },
-            { if (!simBusy()) { loadSavedList(); screen = Screen.REPLAYS } },
-            { screen = Screen.CUES },
-            { screen = Screen.SETTINGS },
-        )
-        val tw = (block - 4f * 1.5f * u) / labels.size
-        for (k in labels.indices) btn(x + k * (tw + 1.5f * u), y, tw, h, labels[k], K_TILE) { acts[k]() }
+    }
+
+    /** The ways to play with other people: on this phone, on two, or a tournament. */
+    private fun uiFriends() {
+        btn(il + 3f * u, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
+        val x = frameX()
+        val w = frameW()
+        val gw = (w - 6f * u) / 3f
+        val names = arrayOf("One phone", "Two phones", "Tournament")
+        val subs = arrayOf("Take turns", "Wi-Fi or Bluetooth", "Knockout")
+        for (k in 0..2) {
+            val a = x + k * (gw + 3f * u)
+            val m = a + gw / 2f
+            val y = 35f * u
+            art(a, 17f * u, gw, 53f * u, { c, held ->
+                card(c, a, 17f * u, gw, 53f * u, held, color = Pal.PANEL, rad = 3f * u)
+                when (k) {
+                    0 -> { humanAvatar(c, 0, m - 7.8f * u, y, 9f * u); humanAvatar(c, 1, m + 7.8f * u, y, 9f * u) }
+                    1 -> {
+                        for (s in 0..1) {
+                            val px = m + (if (s == 0) -14.5f else 14.5f) * u
+                            fill(0xFF0C1613.toInt())
+                            c.drawRoundRect(px - 11.5f * u, y - 5.75f * u, px + 11.5f * u, y + 5.75f * u, 1.1f * u, 1.1f * u, p)
+                            fill(Pal.felt[store.felt])
+                            c.drawRoundRect(px - 10.4f * u, y - 4.65f * u, px + 10.4f * u, y + 4.65f * u, 0.5f * u, 0.5f * u, p)
+                            stroke(Pal.TEXT, 0.4f * u)
+                            c.drawRoundRect(px - 11.5f * u, y - 5.75f * u, px + 11.5f * u, y + 5.75f * u, 1.1f * u, 1.1f * u, p)
+                            humanAvatar(c, s, px, y, 3.8f * u)
+                        }
+                        fill(Pal.GOLD)
+                        for (j in -1..1) c.drawCircle(m + j * 1.5f * u, y, 0.45f * u, p)
+                    }
+                    else -> {
+                        stroke(0xFF78877E.toInt(), 0.5f * u)
+                        for (s in intArrayOf(-1, 1)) {
+                            iconPath.rewind()
+                            iconPath.moveTo(m + s * 17f * u, y - 7f * u)
+                            iconPath.lineTo(m + s * 9f * u, y - 7f * u)
+                            iconPath.lineTo(m + s * 9f * u, y + 7f * u)
+                            iconPath.lineTo(m + s * 17f * u, y + 7f * u)
+                            iconPath.moveTo(m + s * 9f * u, y)
+                            iconPath.lineTo(m, y)
+                            c.drawPath(iconPath, p)
+                        }
+                        humanAvatar(c, 0, m - 17f * u, y - 7f * u, 4.6f * u)
+                        oppAvatar(c, store.opp, m - 17f * u, y + 7f * u, 4.6f * u)
+                        humanAvatar(c, 1, m + 17f * u, y - 7f * u, 4.6f * u)
+                        oppAvatar(c, if (store.watchA == store.opp) store.watchB else store.watchA, m + 17f * u, y + 7f * u, 4.6f * u)
+                        fill(Pal.GOLD)
+                        c.drawCircle(m, y, 4.4f * u, p)
+                        txt(c, "1", m, y, 5.4f * u, INK, Paint.Align.CENTER)
+                    }
+                }
+                txt(c, names[k], m, 55f * u, 6f * u, Pal.TEXT, Paint.Align.CENTER, maxW = gw - 4f * u)
+                txt(c, subs[k], m, 62.5f * u, 3.4f * u, Pal.DIM, Paint.Align.CENTER, false, gw - 4f * u)
+            }) {
+                when (k) {
+                    0 -> newGame { watch = false; startGame(Mode.TWO_PLAYER) }
+                    1 -> if (!simBusy()) { watch = false; openNearby() }
+                    else -> openTourney()
+                }
+            }
+        }
+        if (store.kind == 0) ruleButton(x + w - 42f * u, 2f * u, 42f * u) { true }
+        // the same match length as in the settings
+        choices(x + 18f * u, 78f * u, w - 18f * u, 10f * u, listOf("Single", "Best of 3", "Best of 5", "Best of 7", "2 in a row"), store.format, 3.8f * u) { store.format = it }
+    }
+
+    private fun drawFriends(c: Canvas) {
+        drawBackdrop(c)
+        txt(c, "WITH FRIENDS", il + 23f * u, 7f * u, 6f * u, Pal.GOLD)
+        tp.typeface = Pal.bold
+        tp.textSize = 6f * u
+        val tx = il + 26.5f * u + tp.measureText("WITH FRIENDS")
+        txt(c, gameName(), tx, 7.4f * u, 3.4f * u, Pal.DIM, bold = false)
+        txt(c, "Match", frameX(), 83f * u, 4.2f * u, Pal.TEXT)
+    }
+
+    /** What there is to watch: two computer players, or a saved replay. */
+    private fun uiWatch() {
+        btn(il + 3f * u, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
+        val x = frameX()
+        val w = (frameW() - 3f * u) / 2f
+        for (k in 0..1) {
+            val a = x + k * (w + 3f * u)
+            val m = a + w / 2f
+            val y = 41f * u
+            art(a, 17f * u, w, 71f * u, { c, held ->
+                card(c, a, 17f * u, w, 71f * u, held, color = Pal.PANEL, rad = 3f * u)
+                if (k == 0) {
+                    oppAvatar(c, store.watchA, m - 16f * u, y, 11.5f * u)
+                    oppAvatar(c, store.watchB, m + 16f * u, y, 11.5f * u)
+                    txt(c, "v", m, y, 7f * u, Pal.DIM, Paint.Align.CENTER)
+                } else {
+                    littleTable(c, m - 24f * u, y - 13f * u, 48f * u, 26f * u)
+                    stillBall(c, 3, m - 14f * u, y + 5f * u, 2f * u)
+                    stillBall(c, 8, m + 15f * u, y - 5f * u, 2f * u)
+                    fill(Pal.TEXT)
+                    c.drawCircle(m, y, 6.4f * u, p)
+                    playSign(c, m - 0.2f * u, y, 3f * u, 0xFF14221C.toInt())
+                }
+                txt(c, if (k == 0) "Computer v computer" else "Replays", m, 67f * u, 6.4f * u, Pal.TEXT, Paint.Align.CENTER, maxW = w - 6f * u)
+                txt(c, if (k == 0) "${surname(store.watchA)} v ${surname(store.watchB)}" else "Your saved games and shots", m, 75.5f * u, 3.6f * u, Pal.DIM, Paint.Align.CENTER, false, w - 10f * u)
+            }) {
+                if (k == 0) openOpponents(1) else if (!simBusy()) { loadSavedList(); screen = Screen.REPLAYS }
+            }
+        }
+    }
+
+    private val callNames = listOf("Any pocket", "Call the 8", "Call every shot")
+
+    /** Shows how pockets are called in the next new game of 8-ball. A tap opens the choice, if it is [free] to be changed now. */
+    private fun ruleButton(x: Float, y: Float, w: Float, free: () -> Boolean) {
+        val size = oneSize(callNames, 4.4f * u, w - 11f * u)
+        art(x, y, w, 10f * u, { c, held ->
+            card(c, x, y, w, 10f * u, held)
+            txt(c, callNames[store.call], x + 4f * u, y + 5f * u, size, Pal.TEXT)
+            txt(c, "›", x + w - 3f * u, y + 4.6f * u, 6.4f * u, Pal.DIM, Paint.Align.RIGHT)
+        }) {
+            if (free() && !simBusy()) { callFrom = screen; screen = Screen.CALL }
+        }
+    }
+
+    /** How pockets are called in new games of 8-ball. Tapping a card chooses it and goes back. */
+    private fun uiCall() {
+        btn(il + 3f * u, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
+        val x = frameX()
+        val w = (frameW() - 6f * u) / 3f
+        val names = callNames
+        val size = oneSize(names, 6f * u, w - 6f * u)
+        // ball, where it lies and the pocket it is played to, as parts of the table
+        val balls = arrayOf(intArrayOf(8, 60, 60, 2), intArrayOf(3, 30, 62, 3), intArrayOf(11, 40, 30, 0))
+        for (k in 0..2) {
+            val a = x + k * (w + 3f * u)
+            val m = a + w / 2f
+            art(a, 17f * u, w, 71f * u, { c, held ->
+                // the one in force is marked
+                card(c, a, 17f * u, w, 71f * u, held, k == store.call, Pal.PANEL, 3f * u)
+                val tw = min(50f * u, w - 10f * u)
+                val th = tw / 1.9f
+                val l = m - tw / 2f
+                val t = 41f * u - th / 2f
+                littleTable(c, l, t, tw, th)
+                val b = th * 0.055f
+                for ((n, q) in balls.withIndex()) {
+                    val bx = l + tw * q[1] / 100f
+                    val by = t + th * q[2] / 100f
+                    if (k == 2 || k == 1 && n == 0) {
+                        // pockets along the top are 0 to 2, along the bottom 3 to 5
+                        val px = l + b + (q[3] % 3) * (tw - 2f * b) / 2f
+                        val py = t + b + (q[3] / 3) * (th - 2f * b)
+                        stroke(0xB0FFFFFF.toInt(), 0.35f * u)
+                        c.drawLine(bx, by, px + (bx - px) * 0.14f, py + (by - py) * 0.14f, p)
+                        stroke(Pal.GOLD, 0.7f * u)
+                        c.drawCircle(px, py, b * 1.5f, p)
+                    }
+                    stillBall(c, q[0], bx, by, 2.4f * u)
+                }
+                txt(c, names[k], m, 67f * u, size, if (k == store.call) Pal.GOLD else Pal.TEXT, Paint.Align.CENTER)
+                txt(c, arrayOf("No need to call", "Name a pocket for the 8", "Name a pocket every time")[k], m, 75.5f * u, 3.6f * u, Pal.DIM, Paint.Align.CENTER, false, w - 6f * u)
+            }) {
+                store.call = k
+                store.save()
+                screen = callFrom
+            }
+        }
+    }
+
+    /** A table seen from above in the chosen cloth, without balls; [pockets] false for a very small one. */
+    private fun littleTable(c: Canvas, x: Float, y: Float, w: Float, h: Float, pockets: Boolean = true) {
+        val b = h * 0.055f
+        fill(0xFF683C22.toInt())
+        c.drawRoundRect(x, y, x + w, y + h, b * 1.2f, b * 1.2f, p)
+        fill(Pal.felt[store.felt])
+        c.drawRoundRect(x + b, y + b, x + w - b, y + h - b, b * 0.4f, b * 0.4f, p)
+        if (!pockets) return
+        fill(0xFF080A0A.toInt())
+        for (i in 0..2) for (j in 0..1) c.drawCircle(x + b + i * (w - 2f * b) / 2f, y + b + j * (h - 2f * b), b * 0.95f, p)
+    }
+
+    /** A row of choices sharing the width [w] equally, the [current] one in gold. Choosing saves. */
+    private fun choices(x: Float, y: Float, w: Float, h: Float, labels: List<String>, current: Int, most: Float, set: (Int) -> Unit) {
+        val gap = 1.8f * u
+        val cw = (w - gap * (labels.size - 1)) / labels.size
+        val size = oneSize(labels, most, cw - 3f * u)
+        for (k in labels.indices) {
+            val a = x + k * (cw + gap)
+            art(a, y, cw, h, { c, held ->
+                if (k == current) goldCard(c, a, y, cw, h, held, 1.8f * u) else card(c, a, y, cw, h, held, rad = 1.8f * u)
+                txt(c, labels[k], a + cw / 2f, y + h / 2f, size, if (k == current) INK else Pal.TEXT, Paint.Align.CENTER)
+            }) {
+                set(k)
+                store.save()
+            }
+        }
+    }
+
+    /** A whole row that switches something on or off: [text] draws its words, the switch sits at the right end, centred on [cy]. */
+    private fun toggle(x: Float, y: Float, w: Float, h: Float, cy: Float, on: Boolean, text: (Canvas) -> Unit, flip: () -> Unit) {
+        art(x, y, w, h, { c, held ->
+            text(c)
+            val l = x + w - 12f * u
+            fill(if (on) (if (held) Pal.shade(Pal.GOLD, 0.85f) else Pal.GOLD) else 0xFF0E1814.toInt())
+            c.drawRoundRect(l, cy - 3.4f * u, l + 12f * u, cy + 3.4f * u, 3.4f * u, 3.4f * u, p)
+            if (!on) {
+                stroke(Pal.LINE, 0.3f * u)
+                c.drawRoundRect(l, cy - 3.4f * u, l + 12f * u, cy + 3.4f * u, 3.4f * u, 3.4f * u, p)
+            }
+            fill(if (on) INK else Pal.DIM)
+            c.drawCircle(if (on) l + 8.6f * u else l + 3.4f * u, cy, 2.5f * u, p)
+        }, flip)
     }
 
     private fun cuesLayout(out: FloatArray) {
@@ -3489,6 +3920,10 @@ class GameView(private val act: Activity) : View(act) {
             store.save()
         }
         val sw = pw * 0.4f
+        toggle(px, 84.5f * u, sw, 12f * u, 90.5f * u, store.freeBuild, { c ->
+            txt(c, "No point limit", px, 88f * u, 3.8f * u, Pal.TEXT, maxW = sw - 14f * u)
+            txt(c, if (store.freeBuild) "Every stat can go to 10" else "${CueConfig.BUDGET - q.total()} of ${CueConfig.BUDGET} points left", px, 93.6f * u, 3f * u, Pal.DIM, bold = false, maxW = sw - 14f * u)
+        }) { setFreeBuild(!store.freeBuild) }
         for (s in 0..3) {
             val y = 39f * u + s * 11.5f * u
             val pipW = sw / 10f
@@ -3528,10 +3963,6 @@ class GameView(private val act: Activity) : View(act) {
         store.save()
     }
 
-    /** The settings' one column of controls: every row starts and ends on these. */
-    private fun setX0(): Float = il + 46f * u
-    private fun setX1(): Float = min(vw - ir - 3f * u, setX0() + 130f * u)
-
     /** Holds the screen one way up, or lets it turn over with the phone, as the player has chosen. */
     fun applyRotation() {
         (context as? Activity)?.requestedOrientation = when {
@@ -3541,67 +3972,268 @@ class GameView(private val act: Activity) : View(act) {
         }
     }
 
+    /** The settings' open tab. It stays as it was while a face or the credits are looked at. */
+    private var setTab = 0
+
+    private fun setTabW(): Float = (frameW() * 0.22f).coerceIn(40f * u, 48f * u)
+    private fun setPanelX(): Float = frameX() + setTabW() + 3f * u
+
+    /** The left edge and the width of what stands in the settings' panel. */
+    private fun setX(): Float = setPanelX() + 6f * u
+    private fun setW(): Float = frameX() + frameW() - setPanelX() - 12f * u
+
+    /** The table on the Table tab: its width, and its height. */
+    private fun setTableH(): Float = min(45f * u, setW() * 0.6f / 1.9f)
+
     private fun uiSettings() {
         btn(il + 3f * u, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
-        if (!localBuild) btn(vw - ir - 27f * u, 3f * u, 24f * u, 8f * u, "Credits", K_CHIP) { screen = Screen.CREDITS }
-        val x = setX0()
-        val cw = setX1() - x
-        val h = SET_H * u
-        val gap = 1.5f * u
-        fun rowY(i: Int) = (SET_TOP + i * SET_PITCH) * u
-        // a row of choices shares the whole column equally, so every row ends on the same edge
-        fun chips(row: Int, labels: List<String>, current: Int, set: (Int) -> Unit) {
-            val w = (cw - gap * (labels.size - 1)) / labels.size
-            for (k in labels.indices) {
-                btn(x + k * (w + gap), rowY(row), w, h, labels[k], K_CHIP, k == current) {
-                    set(k)
+        if (!localBuild) {
+            btn(vw - ir - 27f * u, 3f * u, 24f * u, 8f * u, "Credits", K_CHIP) { screen = Screen.CREDITS }
+            // who made it, and where to find them: only in the public build
+            for (k in 0..2) {
+                val url = arrayOf(MAKER_SITE, MAKER_GITHUB, MAKER_LINKEDIN)[k]
+                btn(makerX(vw - ir - 31f * u, k) - 3.4f * u, 3f * u, 6.8f * u, 8f * u, "", K_GHOST) { openLink(url) }
+            }
+        }
+        val tabs = listOf("Match", "Rules", "Table", "Players", "Sound & screen")
+        val tw = setTabW()
+        val size = oneSize(tabs, 4.4f * u, tw - 18.5f * u)
+        for (k in tabs.indices) {
+            val tx = frameX()
+            val ty = (17f + 15.5f * k) * u
+            art(tx, ty, tw, 13f * u, { c, held ->
+                val on = setTab == k
+                card(c, tx, ty, tw, 13f * u, held, on)
+                tabIcon(c, k, tx + 8f * u, ty + 6.5f * u, if (on) Pal.GOLD else Pal.TEXT)
+                txt(c, tabs[k], tx + 16.5f * u, ty + 6.5f * u, size, if (on) Pal.GOLD else Pal.TEXT)
+            }) { setTab = k }
+        }
+        val x = setX()
+        val w = setW()
+        when (setTab) {
+            TAB_MATCH -> {
+                choices(x, 32f * u, w, 13f * u, listOf("1 frame", "Best of 3", "Best of 5", "Best of 7", "2 in a row"), store.format, 4.2f * u) { store.format = it }
+                choices(x, 70f * u, w, 13f * u, listOf("No limit", "20 seconds", "30 seconds", "45 seconds"), TIMERS.indexOf(store.timer).coerceAtLeast(0), 4.2f * u) { store.timer = TIMERS[it] }
+            }
+            TAB_RULES -> {
+                val hw = (w - 6f * u) / 2f
+                // two separate questions, kept together in one number
+                choices(x, 30f * u, hw, 11f * u, listOf("Coin toss", "Roll for it"), store.breakRule shr 1, 4.2f * u) { store.breakRule = it * 2 + (store.breakRule and 1) }
+                choices(x + hw + 6f * u, 30f * u, hw, 11f * u, listOf("Take turns", "Winner breaks"), store.breakRule and 1, 4.2f * u) { store.breakRule = (store.breakRule and 2) + it }
+                toggle(x, 59f * u, w, 24f * u, 71.8f * u, store.missRule, { c ->
+                    txt(c, "Snooker: foul and a miss", x, 69f * u, 4.6f * u, Pal.TEXT, maxW = w - 16f * u)
+                    txt(c, "Miss the ball you had to hit, and the balls can go back", x, 75f * u, 3.3f * u, Pal.DIM, bold = false, maxW = w - 17f * u)
+                }) { store.missRule = !store.missRule; store.save() }
+            }
+            TAB_TABLE -> {
+                val sx = x + setTableH() * 1.9f + 6f * u
+                val gap = 2.4f * u
+                val sw = (x + w - sx - gap) / 2f
+                for (k in Pal.felt.indices) btn(sx + (k % 2) * (sw + gap), 32f * u + (k / 2) * (10f * u + gap), sw, 10f * u, "", K_SWATCH, k == store.felt, Pal.felt[k]) {
+                    store.felt = k
+                    store.save()
+                }
+            }
+            TAB_PLAYERS -> {
+                val half = (w - 5f * u) / 2f
+                val bw = (half - 6f * u) / 2f
+                for (k in 0..1) {
+                    val a = x + k * (half + 5f * u)
+                    val look = { lookSeat = k; screen = Screen.LOOK }
+                    btn(a + half / 2f - 15f * u, 24f * u, 30f * u, 30f * u, "", K_GHOST) { look() }
+                    val labels = listOf("Rename", "Change face")
+                    val ls = oneSize(labels, 4.2f * u, bw - 3f * u)
+                    for (q in 0..1) {
+                        val bx = a + 2f * u + q * (bw + 2f * u)
+                        art(bx, 71f * u, bw, 12f * u, { c, held ->
+                            card(c, bx, 71f * u, bw, 12f * u, held)
+                            txt(c, labels[q], bx + bw / 2f, 77f * u, ls, Pal.TEXT, Paint.Align.CENTER)
+                        }) {
+                            if (q == 1) look()
+                            else prompt("Player ${k + 1} name", if (k == 0) store.p1 else store.p2) { if (k == 0) store.p1 = it else store.p2 = it; store.save() }
+                        }
+                    }
+                }
+            }
+            else -> {
+                val now = if (!store.sound) 0 else if (store.crowd) 2 else 1
+                val labels = listOf("Off", "Table", "Table and crowd")
+                val cw = (w - 3.6f * u) / 3f
+                val ls = oneSize(labels, 4.2f * u, cw - 4f * u)
+                for (k in 0..2) {
+                    val a = x + k * (cw + 1.8f * u)
+                    art(a, 30f * u, cw, 22f * u, { c, held ->
+                        val on = k == now
+                        if (on) goldCard(c, a, 30f * u, cw, 22f * u, held) else card(c, a, 30f * u, cw, 22f * u, held)
+                        speaker(c, a + cw / 2f - 0.5f * u, 38.4f * u, k, if (on) INK else Pal.TEXT)
+                        txt(c, labels[k], a + cw / 2f, 47f * u, ls, if (on) INK else Pal.TEXT, Paint.Align.CENTER)
+                    }) {
+                        store.sound = k >= 1
+                        store.crowd = k == 2
+                        sfx.enabled = store.sound
+                        sfx.crowdOn = store.crowd
+                        // one ball against another, to hear what was chosen
+                        if (store.sound) sfx.play(Sound.BALL, 0.5f)
+                        store.save()
+                    }
+                }
+                toggle(x, 64f * u, w, 19f * u, 73f * u, store.autoRotate, { c ->
+                    txt(c, "Turn the screen with the phone", x, 70f * u, 5f * u, Pal.TEXT, maxW = w - 16f * u)
+                    txt(c, "When you hold it the other way up", x, 77f * u, 3.3f * u, Pal.DIM, bold = false, maxW = w - 18f * u)
+                }) {
+                    // switched off, the screen stays the way up it is now
+                    if (store.autoRotate) store.flipped = display?.rotation.let { r -> r == Surface.ROTATION_180 || r == Surface.ROTATION_270 }
+                    store.autoRotate = !store.autoRotate
+                    applyRotation()
                     store.save()
                 }
             }
         }
-        val sw = (cw - gap * (Pal.felt.size - 1)) / Pal.felt.size
-        for (k in Pal.felt.indices) {
-            btn(x + k * (sw + gap), rowY(0), sw, h, "", K_SWATCH, k == store.felt, Pal.felt[k]) {
-                store.felt = k
-                store.save()
+    }
+
+    private fun tabIcon(c: Canvas, k: Int, x: Float, y: Float, color: Int) {
+        when (k) {
+            TAB_MATCH -> for (j in 0..2) {
+                if (j == 0) fill(color) else stroke(color, 0.45f * u)
+                c.drawCircle(x + (j - 1) * 3.9f * u, y, (if (j == 0) 1.7f else 1.5f) * u, p)
             }
+            TAB_RULES -> {
+                fill(color)
+                for (j in -1..1) {
+                    c.drawCircle(x - 4.4f * u, y + j * 3f * u, 0.65f * u, p)
+                    c.drawRoundRect(x - 2.4f * u, y + j * 3f * u - 0.5f * u, x + 4.6f * u, y + j * 3f * u + 0.5f * u, 0.5f * u, 0.5f * u, p)
+                }
+            }
+            TAB_TABLE -> littleTable(c, x - 6f * u, y - 3.2f * u, 12f * u, 6.4f * u, false)
+            TAB_PLAYERS -> { humanAvatar(c, 0, x - 2.7f * u, y, 3.3f * u); humanAvatar(c, 1, x + 2.7f * u, y, 3.3f * u) }
+            else -> speaker(c, x, y, if (!store.sound) 0 else if (store.crowd) 2 else 1, color)
         }
-        btn(x, rowY(2), cw, h, oppName(store.opp) + "   ›", K_CHIP) { openOpponents(0) }
-        chips(3, listOf("Single", "Best of 3", "Best of 5", "Best of 7", "2 in a row"), store.format) { store.format = it }
-        chips(4, listOf("Toss · alternate", "Toss · winner", "Lag · alternate", "Lag · winner"), store.breakRule) { store.breakRule = it }
-        chips(5, listOf("Off", "20 s", "30 s", "45 s"), TIMERS.indexOf(store.timer).coerceAtLeast(0)) { store.timer = TIMERS[it] }
-        // two rules side by side, each on or off by itself
-        btn(x, rowY(6), (cw - gap) / 2f, h, "Call the 8-ball pocket", K_CHIP, store.callPocket) { store.callPocket = !store.callPocket; store.save() }
-        btn(x + (cw + gap) / 2f, rowY(6), (cw - gap) / 2f, h, "Snooker: foul and a miss", K_CHIP, store.missRule) { store.missRule = !store.missRule; store.save() }
-        chips(7, listOf("Off", "Table only", "Table + crowd"), if (!store.sound) 0 else if (store.crowd) 2 else 1) {
-            store.sound = it >= 1
-            store.crowd = it == 2
-            sfx.enabled = store.sound
-            sfx.crowdOn = store.crowd
+    }
+
+    /** A loudspeaker: a cross for no sound, one wave for the table, two with the crowd. */
+    private fun speaker(c: Canvas, x: Float, y: Float, waves: Int, color: Int) {
+        fill(color)
+        iconPath.rewind()
+        iconPath.moveTo(x - 4f * u, y - 1.4f * u)
+        iconPath.lineTo(x - 2f * u, y - 1.4f * u)
+        iconPath.lineTo(x + 0.6f * u, y - 3.6f * u)
+        iconPath.lineTo(x + 0.6f * u, y + 3.6f * u)
+        iconPath.lineTo(x - 2f * u, y + 1.4f * u)
+        iconPath.lineTo(x - 4f * u, y + 1.4f * u)
+        iconPath.close()
+        c.drawPath(iconPath, p)
+        stroke(color, 0.65f * u)
+        for (k in 1..waves) {
+            val r = (0.6f + 2f * k) * u
+            c.drawArc(x + 0.8f * u - r, y - r, x + 0.8f * u + r, y + r, -48f, 96f, false, p)
         }
-        chips(8, listOf("${CueConfig.BUDGET}-point budget", "Free build"), if (store.freeBuild) 1 else 0) {
-            store.freeBuild = it == 1
-            if (!store.freeBuild) for (q in store.cues) while (q.total() > CueConfig.BUDGET) {
+        if (waves == 0) {
+            c.drawLine(x + 2f * u, y - 1.7f * u, x + 5.4f * u, y + 1.7f * u, p)
+            c.drawLine(x + 2f * u, y + 1.7f * u, x + 5.4f * u, y - 1.7f * u, p)
+        }
+    }
+
+    private fun setHead(c: Canvas, s: String, x: Float, y: Float) = txt(c, s, x, y * u, 5f * u, Pal.TEXT)
+    private fun setHint(c: Canvas, s: String, x: Float, y: Float, w: Float) = txt(c, s, x, y * u, 3.3f * u, Pal.DIM, bold = false, maxW = w)
+
+    private fun rule(c: Canvas, x: Float, y: Float, w: Float) {
+        fill(Pal.LINE)
+        c.drawRect(x, y, x + w, y + max(1f, 0.2f * u), p)
+    }
+
+    private fun drawSetMatch(c: Canvas, x: Float, w: Float) {
+        setHead(c, "Match length", x, 26f)
+        val hints = arrayOf("One frame decides it", "First to win 2 frames", "First to win 3 frames", "First to win 4 frames", "First to win 2 frames in a row")
+        setHint(c, hints[store.format], x, 50f, w)
+        setHead(c, "Time for each shot", x, 64f)
+    }
+
+    private fun drawSetRules(c: Canvas, x: Float, w: Float) {
+        val hw = (w - 6f * u) / 2f
+        setHead(c, "First break", x, 25f)
+        setHint(c, if (store.breakRule >= 2) "Both roll a ball, nearest the cushion starts" else "A coin decides who starts", x, 46f, hw)
+        setHead(c, "Next breaks", x + hw + 6f * u, 25f)
+        setHint(c, if (store.breakRule and 1 == 1) "Win a frame, break the next" else "You break one, they break one", x + hw + 6f * u, 46f, hw)
+        rule(c, x, 52.5f * u, w)
+    }
+
+    private fun drawSetTable(c: Canvas, x: Float, w: Float) {
+        val th = setTableH()
+        val tw = th * 1.9f
+        val ty = 45.5f * u - th / 2f
+        littleTable(c, x, ty, tw, th)
+        // how far the same shot rolls: it changes as the slider moves
+        val cy = ty + th * 0.5f
+        val x0 = x + tw * 0.14f
+        val x1 = x + tw * (0.56f + 0.27f * store.cloth)
+        val light = 0x8CFFFFFF.toInt()
+        val n = ((x1 - x0) / (2.3f * u)).toInt()
+        fill(light)
+        for (k in 1..n) c.drawCircle(x0 + k * (x1 - x0) / (n + 0.6f), cy, 0.38f * u, p)
+        stroke(light, 0.35f * u)
+        c.drawCircle(x0, cy, 1.9f * u, p)
+        stillBall(c, 0, x1, cy, 2.1f * u)
+        stillBall(c, 3, x + tw * 0.72f, ty + th * 0.24f, 2.1f * u)
+        stillBall(c, 8, x + tw * 0.86f, ty + th * 0.74f, 2.1f * u)
+        stillBall(c, 9, x + tw * 0.36f, ty + th * 0.8f, 2.1f * u)
+        setHead(c, "Cloth", x + tw + 6f * u, 26f)
+        setHead(c, "Speed", x, 81f)
+        // the slider: grip and spin to the left, speed to the right
+        val y = clothY()
+        val a = clothX0()
+        val b = clothX1()
+        txt(c, "Slow", x + 20f * u, y, 3.8f * u, Pal.DIM)
+        txt(c, "Fast", x + w, y, 3.8f * u, Pal.DIM, Paint.Align.RIGHT)
+        fill(0xFF0E1814.toInt())
+        c.drawRoundRect(a, y - 0.8f * u, b, y + 0.8f * u, 0.8f * u, 0.8f * u, p)
+        val mid = (a + b) / 2f
+        val kx = mid + store.cloth * (b - a) / 2f
+        fill(Pal.GOLD)
+        c.drawRoundRect(min(mid, kx), y - 0.8f * u, max(mid, kx), y + 0.8f * u, 0.8f * u, 0.8f * u, p)
+        fill(Pal.DIM)
+        for (k in 0..8) c.drawCircle(a + k * (b - a) / 8f, y, (if (k == 4) 0.8f else 0.45f) * u, p)
+        fill(if (touchMode == T_CLOTH) Pal.GOLD else Pal.TEXT)
+        c.drawCircle(kx, y, 3.2f * u, p)
+    }
+
+    private fun clothY(): Float = 81f * u
+    private fun clothX0(): Float = setX() + 33f * u
+    private fun clothX1(): Float = setX() + setW() - 12.5f * u
+
+    private fun drawSetPlayers(c: Canvas, x: Float, w: Float) {
+        val half = (w - 5f * u) / 2f
+        for (k in 0..1) {
+            val m = x + k * (half + 5f * u) + half / 2f
+            humanAvatar(c, k, m, 39f * u, 14.5f * u)
+            txt(c, if (k == 0) store.p1 else store.p2, m, 61.5f * u, 5.6f * u, Pal.TEXT, Paint.Align.CENTER, maxW = half - 2f * u)
+        }
+        fill(Pal.LINE)
+        c.drawRect(x + w / 2f, 24f * u, x + w / 2f + max(1f, 0.2f * u), 85f * u, p)
+    }
+
+    private fun drawSetSound(c: Canvas, x: Float, w: Float) {
+        setHead(c, "Sound", x, 25f)
+        rule(c, x, 59f * u, w)
+    }
+
+    /** Lifts the cues' point limit, or puts it back, asking first when that would lower a cue. */
+    private fun setFreeBuild(on: Boolean) {
+        fun done() {
+            store.freeBuild = on
+            if (!on) for (q in store.cues) while (q.total() > CueConfig.BUDGET) {
                 var hi = 0
                 for (s in 1..3) if (q.stat(s) > q.stat(hi)) hi = s
                 q.setStat(hi, q.stat(hi) - 1)
             }
+            store.save()
+            invalidate()
         }
-        chips(9, listOf("Off", "On"), if (store.autoRotate) 1 else 0) {
-            // switched off, the screen stays the way up it is now
-            if (it == 0 && store.autoRotate) store.flipped = display?.rotation.let { r -> r == Surface.ROTATION_180 || r == Surface.ROTATION_270 }
-            store.autoRotate = it == 1
-            applyRotation()
-        }
-        // each player, in half the column: the portrait (tap to change the look), then the name
-        val half = (cw - gap) / 2f
-        for (k in 0..1) {
-            val bx = x + k * (half + gap)
-            btn(bx, rowY(10), h, h, "", K_GHOST) { lookSeat = k; screen = Screen.LOOK }
-            btn(bx + h + gap, rowY(10), half - h - gap, h, (if (k == 0) store.p1 else store.p2) + "   ✎", K_CHIP) {
-                prompt("Player ${k + 1} name", if (k == 0) store.p1 else store.p2) { if (k == 0) store.p1 = it else store.p2 = it; store.save() }
-            }
-        }
+        if (on || store.cues.none { it.total() > CueConfig.BUDGET }) return done()
+        AlertDialog.Builder(act).setTitle("Lower your cues to ${CueConfig.BUDGET} points?")
+            .setMessage("Cues over the limit lose points, starting with their highest stat.")
+            .setPositiveButton("Lower them") { _, _ -> done() }
+            .setNegativeButton("Keep no limit", null)
+            .show()
     }
 
     // ------------------------------------------------------------------ a player's look
@@ -3770,12 +4402,12 @@ class GameView(private val act: Activity) : View(act) {
             oppScrollTo(keep)
         }
         if (oppPick > 0) {
-            btn(right - 30f * u, 3f * u, 30f * u, 8f * u, "Watch", K_PRIMARY) { watch = true; startGame(Mode.VS_AI) }
+            btn(right - 30f * u, 3f * u, 30f * u, 8f * u, "Watch", K_PRIMARY) { newGame { watch = true; startGame(Mode.VS_AI) } }
             btn(right - 68f * u, 3f * u, 36f * u, 8f * u, "2  " + oppName(store.watchB), if (oppPick == 2) K_PRIMARY else K_CHIP) { oppPick = 2 }
             btn(right - 106f * u, 3f * u, 36f * u, 8f * u, "1  " + oppName(store.watchA), if (oppPick == 1) K_PRIMARY else K_CHIP) { oppPick = 1 }
             return
         }
-        btn(right - 30f * u, 3f * u, 30f * u, 8f * u, "Play", K_PRIMARY) { watch = false; startGame(Mode.VS_AI) }
+        btn(right - 30f * u, 3f * u, 30f * u, 8f * u, "Play", K_PRIMARY) { newGame { watch = false; startGame(Mode.VS_AI) } }
         btn(right - 50f * u, 3f * u, 18f * u, 8f * u, "Rename", K_CHIP) {
             val i = store.opp
             prompt("Opponent name", oppName(i)) { store.oppNames[i] = it; store.save(); sortOpponents() }
@@ -3796,6 +4428,16 @@ class GameView(private val act: Activity) : View(act) {
     private fun drawOpponents(c: Canvas) {
         drawBackdrop(c)
         txt(c, if (oppPick > 0) "WATCH" else "OPPONENTS", il + 23f * u, 7f * u, 6f * u, Pal.GOLD)
+        if (oppPick == 0) {
+            // the record against all of them, where there is room for it
+            tp.typeface = Pal.bold
+            tp.textSize = 6f * u
+            val rx = il + 26f * u + tp.measureText("OPPONENTS")
+            if (oppIconsX() - 32f * u - rx >= 10f * u) {
+                txt(c, "${store.wins} won", rx, 5.2f * u, 2.8f * u, Pal.TEXT)
+                txt(c, "${store.losses} lost", rx, 9.1f * u, 2.8f * u, Pal.DIM)
+            }
+        }
         // layout icons: names, small cards, full cards
         for (k in 0..2) {
             val x = oppIconsX() + k * 8.4f * u
@@ -4388,7 +5030,7 @@ class GameView(private val act: Activity) : View(act) {
                 downBtn = btns.lastOrNull { it.r.contains(x, y) }
                 if (downBtn != null) {
                     touchMode = T_BTN
-                } else if (screen == Screen.SETTINGS && abs(y - clothY()) < 4f * u && x > clothX0() - 4f * u && x < clothX1() + 4f * u) {
+                } else if (screen == Screen.SETTINGS && setTab == TAB_TABLE && abs(y - clothY()) < 4.5f * u && x > clothX0() - 4f * u && x < clothX1() + 4f * u) {
                     touchMode = T_CLOTH
                     setCloth(x)
                 } else if (screen == Screen.GAME) {
@@ -4731,6 +5373,15 @@ class GameView(private val act: Activity) : View(act) {
         when (screen) {
             Screen.MENU -> drawMenu(c)
             Screen.CUES -> drawCues(c)
+            Screen.FRIENDS -> drawFriends(c)
+            Screen.CALL -> {
+                drawBackdrop(c)
+                txt(c, "CALL THE POCKET", il + 23f * u, 7f * u, 6f * u, Pal.GOLD)
+                tp.typeface = Pal.bold
+                tp.textSize = 6f * u
+                txt(c, "For new 8-ball games", il + 26.5f * u + tp.measureText("CALL THE POCKET"), 7.4f * u, 3.4f * u, Pal.DIM, bold = false)
+            }
+            Screen.WATCH -> { drawBackdrop(c); txt(c, "WATCH", il + 23f * u, 7f * u, 6f * u, Pal.GOLD) }
             Screen.SETTINGS -> drawSettings(c)
             Screen.OPPONENTS -> drawOpponents(c)
             Screen.PLAYER -> drawPlayer(c)
@@ -4794,6 +5445,7 @@ class GameView(private val act: Activity) : View(act) {
         val r = b.r
         val pressed = touchMode == T_BTN && downBtn === b
         when (b.kind) {
+            K_ART -> b.art?.invoke(c, pressed)
             K_NORMAL, K_PRIMARY, K_CHIP -> {
                 val gold = b.kind == K_PRIMARY || b.sel
                 val rad = if (b.kind == K_CHIP) 1.6f * u else 2.4f * u
@@ -4807,45 +5459,6 @@ class GameView(private val act: Activity) : View(act) {
                 }
                 val size = if (b.kind == K_CHIP) min(3.4f * u, r.height() * 0.46f) else r.height() * 0.4f
                 txt(c, b.label, r.centerX(), r.centerY(), size, if (gold) 0xFF1B1405.toInt() else Pal.TEXT, Paint.Align.CENTER, true, r.width() - 2.4f * u)
-            }
-            K_FIELD -> {
-                fill(if (pressed) Pal.shade(Pal.PANEL_HI, 1.35f) else Pal.PANEL_HI)
-                c.drawRoundRect(r, 2.4f * u, 2.4f * u, p)
-                stroke(Pal.LINE, max(1f, 0.25f * u))
-                c.drawRoundRect(r, 2.4f * u, 2.4f * u, p)
-                val cap = b.label.substringBefore('\n')
-                val v = b.label.substringAfter('\n')
-                val pad = 2.2f * u
-                txt(c, cap, r.left + pad, r.top + r.height() * 0.32f, 2.1f * u, Pal.DIM)
-                txt(c, v, r.left + pad, r.top + r.height() * 0.66f, 3.3f * u, Pal.TEXT, Paint.Align.LEFT, true, r.width() - 2f * pad - 2.6f * u)
-                txt(c, "›", r.right - pad, r.centerY(), 4f * u, Pal.DIM, Paint.Align.RIGHT)
-            }
-            K_RESUME -> {
-                fill(if (pressed) Pal.shade(Pal.GOLD, 0.85f) else Pal.GOLD)
-                c.drawRoundRect(r, 2.4f * u, 2.4f * u, p)
-                val ink = 0xFF1B1405.toInt()
-                val pad = 2.6f * u
-                txt(c, b.label.substringBefore('\n'), r.left + pad, r.top + r.height() * 0.33f, 2.2f * u, Pal.alpha(ink, 170))
-                txt(c, b.label.substringAfter('\n'), r.left + pad, r.top + r.height() * 0.66f, 3.4f * u, ink, Paint.Align.LEFT, true, r.width() - 2f * pad - 2.6f * u)
-                txt(c, "›", r.right - pad, r.centerY(), 4.4f * u, ink, Paint.Align.RIGHT)
-            }
-            K_TILE -> {
-                var col = Pal.PANEL_HI
-                if (pressed) col = Pal.shade(col, 1.35f)
-                fill(col)
-                c.drawRoundRect(r, 2.4f * u, 2.4f * u, p)
-                stroke(Pal.LINE, max(1f, 0.25f * u))
-                c.drawRoundRect(r, 2.4f * u, 2.4f * u, p)
-                // one size for the whole row: what fits the longest word in a tile this wide
-                tp.typeface = Pal.bold
-                tp.textSize = r.height() * 0.4f
-                var size = r.height() * 0.4f
-                for (o in btns) if (o.kind == K_TILE) {
-                    val wd = tp.measureText(o.label)
-                    val room = o.r.width() - 3f * u
-                    if (wd > room) size = min(size, r.height() * 0.4f * room / wd)
-                }
-                txt(c, b.label, r.centerX(), r.centerY(), size, Pal.TEXT, Paint.Align.CENTER)
             }
             K_SWATCH -> {
                 fill(b.color)
@@ -4902,17 +5515,16 @@ class GameView(private val act: Activity) : View(act) {
     private var makerPhoto: Bitmap? = null
     private val makerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-    /** Centre of the [k]th maker shortcut, counted from the left, in a cue panel at [cx] of width [cw]. */
-    private fun makerX(cx: Float, cw: Float, k: Int) = cx + cw - 2.3f * u - (2 - k) * 6.8f * u
+    /** Centre of the [k]th maker shortcut, counted from the left, of a row that ends at [right]. */
+    private fun makerX(right: Float, k: Int) = right - 2.3f * u - (2 - k) * 6.8f * u
 
     /** A quiet credit in the corner: who made the game, and three small shortcuts: their photo (the website), GitHub and LinkedIn. */
-    private fun drawMaker(c: Canvas, cx: Float, cw: Float) {
+    private fun drawMaker(c: Canvas, right: Float, cy: Float) {
         val r = 2.3f * u
-        val cy = 96f * u
-        txt(c, "by $MAKER_NAME", makerX(cx, cw, 0) - r - 2f * u, cy, 2.3f * u, Pal.DIM, Paint.Align.RIGHT, false)
+        txt(c, "by $MAKER_NAME", makerX(right, 0) - r - 2f * u, cy, 2.7f * u, Pal.DIM, Paint.Align.RIGHT, false)
         val bmp = makerPhoto ?: android.graphics.BitmapFactory.decodeResource(resources, R.drawable.maker).also { makerPhoto = it }
         if (bmp != null) {
-            val x = makerX(cx, cw, 0)
+            val x = makerX(right, 0)
             val m = android.graphics.Matrix()
             val k = 2f * r / bmp.width
             m.setScale(k, k)
@@ -4923,12 +5535,12 @@ class GameView(private val act: Activity) : View(act) {
             c.drawCircle(x, cy, r, p)
         }
         val gh = makerGithub ?: resources.getDrawable(R.drawable.ic_github, null).also { makerGithub = it }
-        val gx = makerX(cx, cw, 1)
+        val gx = makerX(right, 1)
         gh.setBounds((gx - r).roundToInt(), (cy - r).roundToInt(), (gx + r).roundToInt(), (cy + r).roundToInt())
         gh.alpha = 210
         gh.draw(c)
         val li = makerLinkedin ?: resources.getDrawable(R.drawable.ic_linkedin, null).also { makerLinkedin = it }
-        val lx = makerX(cx, cw, 2)
+        val lx = makerX(right, 2)
         val h = r * 0.92f
         li.setBounds((lx - h).roundToInt(), (cy - h).roundToInt(), (lx + h).roundToInt(), (cy + h).roundToInt())
         li.draw(c)
@@ -4939,52 +5551,7 @@ class GameView(private val act: Activity) : View(act) {
 
     private fun drawMenu(c: Canvas) {
         drawBackdrop(c)
-        menuLayout(menuLay)
-        val x = menuLay[0]
-        txt(c, "MOONRACK", x, 17f * u, 13f * u, Pal.GOLD)
-        txt(c, "OFFLINE POOL", x + 0.6f * u, 28f * u, 3.6f * u, Pal.DIM)
-
-        val cx = menuLay[2]
-        val cw = menuLay[3]
-        if (cw < 30f * u) return
-        // the card's top is level with the title's capitals, its bottom with the last row of buttons
-        val top = 12f * u
-        val bottom = 88.5f * u
-        panel(c, cx, top, cx + cw, bottom, 3f * u)
-        val q = myCue
-        val ix = cx + 4f * u
-        val iw = cw - 8f * u
-        txt(c, "EQUIPPED CUE", ix, 18f * u, 2.6f * u, Pal.DIM)
-        txt(c, q.name, ix, 24.5f * u, 5.2f * u, Pal.TEXT, maxW = iw)
-        CueArt.draw(c, q, ix, 32.5f * u, 0f, iw)
-        for (s in 0..3) {
-            val y = 41f * u + s * 7f * u
-            txt(c, CueConfig.STAT_NAMES[s], ix, y, 3.1f * u, Pal.TEXT)
-            val bx = ix + 18f * u
-            val bw = iw - 24f * u
-            fill(0xFF263730.toInt())
-            c.drawRoundRect(bx, y - u, bx + bw, y + u, u, u, p)
-            fill(Pal.GOLD)
-            c.drawRoundRect(bx, y - u, bx + bw * q.stat(s) / 10f, y + u, u, u, p)
-            txt(c, q.stat(s).toString(), ix + iw, y, 3.1f * u, Pal.TEXT, Paint.Align.RIGHT)
-        }
-        // a rule between the cue and the record
-        fill(Pal.LINE)
-        c.drawRect(ix, 66.5f * u, ix + iw, 66.5f * u + max(1f, 0.2f * u), p)
-        txt(c, "VS ALL OPPONENTS", ix, 72f * u, 2.6f * u, Pal.DIM)
-        txt(c, "${store.wins} won   ${store.losses} lost", ix, 79.5f * u, 4.4f * u, Pal.TEXT, maxW = iw - 44f * u)
-        if (!localBuild && cw >= 46f * u) drawMaker(c, cx, cw)
-        val size = (11f * u).roundToInt()
-        if (menuSkin?.size != size) {
-            menuSkin = BallSkin(size)
-            for (b in menuBalls) b.dirty = true
-        }
-        for (i in menuBalls.indices) {
-            val bx = ix + iw - 5.5f * u - i * 12f * u
-            fill(0x50000000)
-            c.drawOval(bx - 4.6f * u, 82.3f * u, bx + 5.4f * u, 84.5f * u, p)
-            menuSkin!!.draw(c, menuBalls[i], bx, 77.6f * u)
-        }
+        txt(c, "MOONRACK", frameX() - 0.3f * u, 10.5f * u, 11.4f * u, Pal.GOLD)
     }
 
     private fun drawCues(c: Canvas) {
@@ -5004,10 +5571,6 @@ class GameView(private val act: Activity) : View(act) {
             txt(c, CueConfig.STAT_NAMES[s], px, y + 2f * u, 3.3f * u, Pal.TEXT)
             txt(c, CueConfig.STAT_HINTS[s], px + sw - 0.6f * u, y + 2f * u, 2.3f * u, Pal.DIM, Paint.Align.RIGHT, false, sw - 17f * u)
         }
-        val left = CueConfig.BUDGET - q.total()
-        val note = if (store.freeBuild) "Free build: no point limit" else "Points left: $left of ${CueConfig.BUDGET}"
-        txt(c, note, px, 88f * u, 3.4f * u, if (!store.freeBuild && left == 0) Pal.DIM else Pal.GOLD)
-        txt(c, "Switch between budget and free build in Settings", px, 93f * u, 2.3f * u, Pal.DIM, bold = false, maxW = sw)
 
         val lx = px + sw + 4f * u
         val names = arrayOf("Shaft", "Butt", "Wrap", "Accent", "Inlay")
@@ -5066,41 +5629,18 @@ class GameView(private val act: Activity) : View(act) {
     private fun drawSettings(c: Canvas) {
         drawBackdrop(c)
         txt(c, "SETTINGS", il + 23f * u, 7f * u, 6f * u, Pal.GOLD)
-        val names = arrayOf("Table cloth", "Table speed", "Opponent", "Match", "Break", "Shot clock", "Extra rules", "Sound", "Cue building", "Auto-rotate", "Players")
-        for (i in names.indices) txt(c, names[i], il + 3f * u, (SET_TOP + i * SET_PITCH + SET_H / 2f) * u, 3.6f * u, Pal.TEXT, maxW = setX0() - il - 6f * u)
-        // the cloth slider: grip and spin to the left, speed to the right
-        val y = clothY()
-        val x0 = clothX0()
-        val x1 = clothX1()
-        txt(c, "Slow · grippy", setX0(), y, 2.8f * u, if (store.cloth < 0f) Pal.GOLD else Pal.DIM, Paint.Align.LEFT, false)
-        txt(c, "Fast · slick", setX1(), y, 2.8f * u, if (store.cloth > 0f) Pal.GOLD else Pal.DIM, Paint.Align.RIGHT, false)
-        fill(0xFF263730.toInt())
-        c.drawRoundRect(x0, y - 0.7f * u, x1, y + 0.7f * u, 0.7f * u, 0.7f * u, p)
-        val mid = (x0 + x1) / 2f
-        val kx = mid + store.cloth * (x1 - x0) / 2f
-        fill(Pal.GOLD)
-        c.drawRoundRect(min(mid, kx), y - 0.7f * u, max(mid, kx), y + 0.7f * u, 0.7f * u, 0.7f * u, p)
-        fill(Pal.DIM)
-        c.drawRect(mid - 0.2f * u, y - 1.8f * u, mid + 0.2f * u, y + 1.8f * u, p)
-        fill(if (touchMode == T_CLOTH) Pal.GOLD else Pal.TEXT)
-        c.drawCircle(kx, y, 2.4f * u, p)
-        // players 1 and 2: tap the portrait to change the look
-        val py = (SET_TOP + 10 * SET_PITCH + SET_H / 2f) * u
-        val half = (setX1() - setX0() - 1.5f * u) / 2f
-        for (k in 0..1) {
-            val ax = setX0() + k * (half + 1.5f * u) + SET_H / 2f * u
-            humanAvatar(c, k, ax, py, 3.2f * u)
-            // a gold ring says the face can be tapped
-            stroke(Pal.alpha(Pal.GOLD, 150), 0.3f * u)
-            c.drawCircle(ax, py, 3.35f * u, p)
+        if (!localBuild) drawMaker(c, vw - ir - 31f * u, 7f * u)
+        panel(c, setPanelX(), 17f * u, frameX() + frameW(), 92f * u, 3f * u)
+        val x = setX()
+        val w = setW()
+        when (setTab) {
+            TAB_MATCH -> drawSetMatch(c, x, w)
+            TAB_RULES -> drawSetRules(c, x, w)
+            TAB_TABLE -> drawSetTable(c, x, w)
+            TAB_PLAYERS -> drawSetPlayers(c, x, w)
+            else -> drawSetSound(c, x, w)
         }
     }
-
-    private fun clothY(): Float = (SET_TOP + SET_PITCH + SET_H / 2f) * u
-
-    private fun clothX0(): Float = setX0() + 20f * u
-
-    private fun clothX1(): Float = setX1() - 20f * u
 
     /** Moves the cloth slider to the finger, in nine steps with a notch at the standard table. */
     private fun setCloth(x: Float) {
@@ -5154,7 +5694,7 @@ class GameView(private val act: Activity) : View(act) {
         val w = min(tp.measureText(text) + 8f * u, vw - il - ir - 60f * u)
         // in a game: in the top bar, centred where the clock is; elsewhere along the bottom
         val x = if (game) ox + Table.W * sc / 2 else vw / 2
-        val wide = game && (w > 28f * u || (mode == Mode.PRACTICE && drill != null))
+        val wide = game && (w > barRoom() || (mode == Mode.PRACTICE && drill != null))
         val y = if (wide) 17f * u else if (game) 6.5f * u else 93f * u
         val h = if (game) 4.4f * u else 4f * u
         if (game && color == Pal.TEXT) {
@@ -5763,21 +6303,27 @@ class GameView(private val act: Activity) : View(act) {
     private fun stripButtons(): Int = (if (choosing()) 1 else 0) + (if (choosing() && game.canPutBack) 1 else 0) + (if (losing()) 1 else 0)
 
     /**
-     * A player's name turned to read down the screen, centred on ([x], [y]) within [len]. Too long a
-     * name is set smaller, then loses its first word, then is cut short.
+     * A name made to fit [room]: smaller, down to [least]; then without its first word; a single word
+     * still too long is cut short. Returns what to write and its size.
      */
-    private fun nameDown(c: Canvas, name: String, x: Float, y: Float, len: Float, color: Int) {
-        val most = 3.2f * u
-        val least = 2.6f * u
+    private fun fitName(name: String, room: Float, most: Float, least: Float): Pair<String, Float> {
         fun size(t: String): Float {
             tp.typeface = Pal.bold
             tp.textSize = most
-            return min(most, most * len / max(1f, tp.measureText(t)))
+            return min(most, most * room / max(1f, tp.measureText(t)))
         }
         var t = name.trim()
         while (size(t) < least && ' ' in t) t = t.substringAfter(' ').trim()
         while (size(t) < least && t.length > 2) t = t.removeSuffix("…").dropLast(1).trimEnd() + "…"
-        val sz = size(t)
+        return t to size(t)
+    }
+
+    /**
+     * A player's name turned to read down the screen, centred on ([x], [y]) within [len]. Too long a
+     * name is set smaller, then loses its first word, then is cut short.
+     */
+    private fun nameDown(c: Canvas, name: String, x: Float, y: Float, len: Float, color: Int) {
+        val (t, sz) = fitName(name, len, 3.2f * u, 2.6f * u)
         c.save()
         c.translate(x, y)
         c.rotate(90f)
@@ -5909,6 +6455,167 @@ class GameView(private val act: Activity) : View(act) {
         txt(c, "LEFT", x + nw + 0.7f * u, ly, 2.8f * u, Pal.DIM)
     }
 
+    /** The widest notice that stays in the top bar; a wider one goes below it. */
+    private fun barRoom(): Float = if (this.game.nine && mode != Mode.PRACTICE) nineWidth(9, nineScale()) else 28f * u
+
+    /** How much of each ball 1 to 9 is shown in the 9-ball bar: 1 on the table, shrinking to 0 as it is potted. */
+    private val nineShown = FloatArray(10) { 1f }
+    private var nineClock = 0f
+
+    /** 0 on a narrow screen to 1 where there is room for the 9-ball bar's balls at full size. */
+    private fun nineScale(): Float = ((nineHalf() / u - 58f) / 12f).coerceIn(0f, 1f)
+
+    /** From the middle of the table to the outer edge of either player's card. */
+    private fun nineHalf(): Float {
+        val mid = ox + Table.W * sc / 2
+        return min(mid - il - 35f * u, vw - ir - 24.5f * u - mid)
+    }
+
+    /** The width of the rack's pill with [n] balls in it; a part of a ball counts as that part. */
+    private fun nineWidth(n: Int, k: Float, balls: Float = n.toFloat()): Float =
+        u * (3.5f + 2f * (2.5f + 0.3f * k) + if (balls > 1f) min(1f, balls - 1f) * 0.6f + (balls - 1f) * (2f * (1.85f + 0.4f * k) + 0.4f + 0.25f * k) else 0f)
+
+    /**
+     * The 9-ball top bar. Both players shoot at the same balls, so those left are shown once, in a pill over
+     * the middle of the table: the one to hit first on the left, larger and ringed. The clock runs in the
+     * card of the player at the table, with what they are up to; frames won are dots under the names.
+     */
+    private fun drawNineBar(c: Canvas) {
+        val mid = ox + Table.W * sc / 2
+        val k = nineScale()
+        val h = nineHalf()
+        val lit = 0xFFFFD866.toInt()
+        val cy = 6.5f * u
+        drawNineRack(c, mid, cy, k, lit)
+
+        // the cards keep the place a full rack leaves them, so they stand still as the balls go down
+        val inner = nineWidth(9, k) / 2 + 2.4f * u
+        val timed = shotClock > 0
+        tp.typeface = Pal.bold
+        tp.textSize = 5.4f * u
+        val clockW = tp.measureText("00")
+        // the same room in both, so that a name does not change size with the turn
+        val room = h - inner - 11.2f * u - if (timed) clockW + 1.4f * u else 0f
+        for (i in 0..1) {
+            val s = if (i == 0) 1f else -1f
+            val o = mid - s * h
+            val q = mid - s * inner
+            val active = game.current == i && phase != Phase.OVER
+            seatPanel(c, min(o, q), 2f * u, max(o, q), 11f * u, active)
+            seatAvatar(c, i, o + s * 4.9f * u, cy, 3.3f * u)
+            val align = if (i == 0) Paint.Align.LEFT else Paint.Align.RIGHT
+            val nx = o + s * 9.4f * u
+            val (name, size) = fitName(nameOf(i), room, 3.6f * u, 2.9f * u)
+            txt(c, name, nx, if (active || matchFormat != 0) 4.6f * u else cy, size, if (active) lit else Pal.alpha(Pal.TEXT, 160), align)
+            var used = 0f
+            if (matchFormat != 0) {
+                val need = if (matchFormat == 4) 2 else (2 * matchFormat + 1) / 2 + 1
+                val won = if (matchFormat == 4) (if (streakOf == i) streak else 0) else frames[i]
+                for (d in 0 until need) {
+                    val dx = nx + s * (0.8f + d * 2f) * u
+                    if (d < won) { fill(lit); c.drawCircle(dx, 8.6f * u, 0.8f * u, p) }
+                    else { stroke(0xFF78877E.toInt(), 0.24f * u); c.drawCircle(dx, 8.6f * u, 0.68f * u, p) }
+                }
+                used = (need * 2f + 0.7f) * u
+            }
+            if (!active) continue
+            var tag = when {
+                game.breakShot -> "BREAKS"
+                phase == Phase.AI_THINK && net == null -> "THINKING"
+                game.ballInHand && phase == Phase.AIM -> "BALL IN HAND"
+                else -> "TO SHOOT"
+            }
+            tp.typeface = Pal.bold
+            tp.textSize = 2f * u
+            if (tag == "BALL IN HAND" && tp.measureText(tag) + 2.4f * u > room - used) tag = "IN HAND"
+            val tw = tp.measureText(tag)
+            val ts = min(1f, (room - used - 2.4f * u) / tw)
+            // with no room even for small letters the lit card says enough
+            if (ts >= 0.85f) {
+                val len = tw * ts + 2.4f * u
+                val t0 = nx + s * used
+                fill(lit)
+                c.drawRoundRect(min(t0, t0 + s * len), 7.15f * u, max(t0, t0 + s * len), 10.05f * u, 1.45f * u, 1.45f * u, p)
+                txt(c, tag, t0 + s * len / 2, 8.6f * u, 2f * u * ts, 0xFF1A1405.toInt(), Paint.Align.CENTER)
+            }
+            if (timed) {
+                val t = max(0f, timeLeft)
+                val running = phase == Phase.AIM || phase == Phase.AI_THINK || phase == Phase.AI_AIM
+                txt(c, kotlin.math.ceil(t).toInt().toString(), q - s * (1.8f * u + clockW / 2), cy, 5.4f * u, if (!running) Pal.DIM else if (t < 6f) Pal.RED else Pal.TEXT, Paint.Align.CENTER)
+            }
+        }
+    }
+
+    private fun drawNineRack(c: Canvas, mid: Float, cy: Float, k: Float, lit: Int) {
+        val dt = (clock - nineClock).coerceIn(0f, 0.1f)
+        nineClock = clock
+        for (id in 1..9) {
+            val want = if (world.balls[id].potted) 0f else 1f
+            // a new rack is simply there
+            nineShown[id] = if (game.breakShot && want == 1f) 1f
+            else if (want > nineShown[id]) min(want, nineShown[id] + dt / 0.25f) else max(want, nineShown[id] - dt / 0.25f)
+        }
+        // a notice in the same place takes turns with the rack; one too wide for the bar is below it
+        var show = 1f
+        val quiet = paused || phase == Phase.OVER
+        val notice = if (quiet) "" else if (bannerT > 0f) banner else if (praiseT > 0f) praise else ""
+        if (notice.isNotEmpty()) {
+            tp.typeface = Pal.bold
+            tp.textSize = 3.6f * u
+            if (tp.measureText(notice) + 8f * u <= barRoom()) show = 1f - min(1f, 2.5f * if (bannerT > 0f) bannerT / 0.4f else praiseT / 0.6f)
+        }
+        // the fast forward notice stands here too
+        if (show <= 0.02f || rush >= 0) return
+        val layer = if (show < 1f) c.saveLayerAlpha(mid - 40f * u, 0f, mid + 40f * u, 13f * u, (show * 255).toInt()) else -1
+        var sum = 0f
+        for (id in 1..9) sum += ease(nineShown[id])
+        if (sum <= 0f) return
+        val w = max(9f * u, nineWidth(9, k, sum))
+        panel(c, mid - w / 2, 2f * u, mid + w / 2, 11f * u, 4.5f * u, 0xFF0C1411.toInt())
+        val r = (1.85f + 0.4f * k) * u
+        val gap = (0.4f + 0.25f * k) * u
+        val big = (2.5f + 0.3f * k) * u
+        val first = (1..9).firstOrNull { !world.balls[it].potted } ?: 0
+        // laid out by the share of each ball that shows, and kept in the middle of the pill
+        val sizes = FloatArray(10)
+        var len = 0f
+        var lead = true
+        for (id in 1..9) {
+            val f = ease(nineShown[id])
+            if (f <= 0f) continue
+            // the ball to hit grows as the one before it goes
+            var before = 0f
+            for (j in 1 until id) before = max(before, ease(nineShown[j]))
+            sizes[id] = f * (r + (big - r) * (1f - before))
+            if (!lead) len += gap * f
+            len += 2f * sizes[id]
+            lead = false
+        }
+        if (first > 0 && sum > 1f) len += 0.6f * u
+        var x = mid - len / 2
+        lead = true
+        for (id in 1..9) {
+            val q = sizes[id]
+            if (q <= 0f) continue
+            if (!lead) x += gap * ease(nineShown[id])
+            x += q
+            BallSkin.flat(c, p, id, x, cy, q, number = true)
+            p.textAlign = Paint.Align.LEFT
+            if (id == first && phase != Phase.OVER) {
+                stroke(Pal.alpha(lit, (255 * ((q - r) / (big - r)).coerceIn(0f, 1f)).toInt()), 0.5f * u)
+                c.drawCircle(x, cy, q + 0.5f * u, p)
+            } else if (id == 8) {
+                // the black would vanish into the pill without a rim
+                stroke(0x7DFFFFFF, 0.2f * u)
+                c.drawCircle(x, cy, q, p)
+            }
+            x += q
+            if (id == first) x += 0.6f * u
+            lead = false
+        }
+        if (layer >= 0) c.restoreToCount(layer)
+    }
+
     /** The pool top bar: the two players either side of the clock. */
     private fun drawBar(c: Canvas) {
         val l = il + 35f * u
@@ -5943,6 +6650,7 @@ class GameView(private val act: Activity) : View(act) {
             txt(c, "$left balls left", rgt - 3f * u, 6.5f * u, 3.4f * u, Pal.TEXT, Paint.Align.RIGHT)
             return
         }
+        if (game.nine) { drawNineBar(c); return }
         if (matchFormat != 0) {
             // frames won, either side of the clock
             txt(c, "${frames[0]}", mid - 11.5f * u, 6.5f * u, 4.6f * u, Pal.GOLD, Paint.Align.CENTER)
@@ -5962,7 +6670,7 @@ class GameView(private val act: Activity) : View(act) {
             txt(c, nameOf(i), nx, 5f * u, 3.5f * u, if (active) 0xFFFFD866.toInt() else Pal.alpha(Pal.TEXT, 150), align, true, nameW - 2f * u)
             val g = game.groups[i]
             val label = if (game.snooker) (if (active && phase != Phase.OVER) "on ${game.onText(world)}" else "")
-            else if (game.nine) "on the ${game.lowest(world).let { if (it < 0) 9 else it }}" else when (g) {
+            else when (g) {
                 null -> "open table"
                 Group.SOLIDS -> "solids"
                 Group.STRIPES -> "stripes"
@@ -5991,24 +6699,11 @@ class GameView(private val act: Activity) : View(act) {
                 continue
             }
             // balls still to pot
-            val slots = if (game.nine) 9 else 7
+            val slots = 7
             val br = min(1.7f * u, (x1 - x0 - av - nameW - 5f * u) / slots / 2.3f)
             val step = br * 2.3f
             val bx0 = if (i == 0) x1 - 2.5f * u - (slots - 1) * step - br else x0 + 2.5f * u + br
-            if (game.nine) {
-                // both players shoot at the same balls: the ones still on the table, 1 to 9
-                for (k in 0..8) {
-                    val bx = bx0 + k * step
-                    if (world.balls[k + 1].potted) {
-                        stroke(0x40FFFFFF, max(1f, 0.2f * u))
-                        c.drawCircle(bx, 6.5f * u, br * 0.85f, p)
-                    } else {
-                        BallSkin.flat(c, p, k + 1, bx, 6.5f * u, br)
-                        // the black would vanish into the panel without a rim
-                        if (k == 7) { stroke(0x70FFFFFF, max(1f, 0.18f * u)); c.drawCircle(bx, 6.5f * u, br, p) }
-                    }
-                }
-            } else if (g != null && game.onEight(world, i)) {
+            if (g != null && game.onEight(world, i)) {
                 BallSkin.flat(c, p, 8, if (i == 0) x1 - 2.5f * u - br * 1.3f else x0 + 2.5f * u + br * 1.3f, 6.5f * u, br * 1.3f)
             } else {
                 for (k in 0..6) {
@@ -6355,13 +7050,17 @@ class GameView(private val act: Activity) : View(act) {
         const val K_GHOST = 4
         const val K_CHIP = 5
         const val K_LIST = 6
-        /** A setting: a small caption over its value; the label is the caption, a new line, then the value. */
-        const val K_FIELD = 7
-        /** One of a row of equal tiles, whose words share one size. */
-        const val K_TILE = 8
+        /** A button that draws itself. */
+        const val K_ART = 7
 
-        /** The gold Continue button: a caption over the game waiting to be finished. */
-        const val K_RESUME = 9
+        // the tabs of the settings
+        const val TAB_MATCH = 0
+        const val TAB_RULES = 1
+        const val TAB_TABLE = 2
+        const val TAB_PLAYERS = 3
+        const val TAB_SOUND = 4
+        const val INK = 0xFF1B1405.toInt()
+        const val INK_SOFT = 0xFF544218.toInt()
         const val T_BTN = 1
         const val T_AIM = 2
         const val T_POWER = 3
@@ -6380,12 +7079,6 @@ class GameView(private val act: Activity) : View(act) {
         const val T_SPIN = 6
         const val T_ELEV = 7
         const val T_CLOTH = 8
-        /** Height of one settings row, in units. */
-        const val SET_PITCH = 7.8f
-
-        /** Where the settings rows start, and how tall each is. */
-        const val SET_TOP = 12.8f
-        const val SET_H = 6.4f
         const val PAUSE_H = 67.5f
 
         /** Height of snooker's replay card in the strip, in units. */

@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.6
+
+- **A simpler home screen.** Pick a game, press Play: 18 things to tap are now 10. Playing with other
+  people (one phone, two phones, a tournament) is behind With friends; computer matches and replays are
+  behind Watch. Continue shows who was playing.
+- **New settings.** Five tabs, Match, Rules, Table, Players, and Sound & screen, in plain words. The
+  table's cloth and speed are shown on a small table as they change. The break is two separate
+  questions: who breaks first, and who breaks next.
+- **Call every shot in 8-ball.** A button in the 8-Ball card on the home screen sets how new games are
+  played: any pocket, call the 8, or call every shot. With every shot called, only a ball in the named
+  pocket keeps the turn or decides solids and stripes. The computer names its pockets too, while it
+  aims. The rule stays with the match: through Continue, the next frames, a restart and a rematch.
+  Nearby games and tournaments have the same button.
+- **The cue point limit is switched in the Cue Workshop**, and asks before it lowers a cue.
+- **Nearby play needs this version on both phones**, because the new rule is part of the game.
+- **Slightly wider stripes.** Striped balls show a little more of their colour, so one seen end-on is
+  easier to tell from the cue ball.
+- **Applause at the end of a rack.** The crowd claps as the winning ball drops, or once the balls stop
+  when a frame ends on a foul or is conceded.
+- **A clearer 9-ball bar.** The balls left are shown once, large and numbered, over the middle of the
+  table, with a gold ring round the one to hit first. The clock runs in the card of the player at the
+  table, and frames won are dots under the names.
+
 ## 1.5
 
 ### New games

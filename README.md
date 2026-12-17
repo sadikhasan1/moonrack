@@ -54,7 +54,12 @@ too.
 
 ### 8-ball
 
-Solids and stripes, then the black. Call the pocket for the 8 if you like it strict.
+Solids and stripes, then the black. A button in the 8-Ball card sets how strict it is: any pocket
+counts, name a pocket for the 8, or name one for every shot. The computer names its pockets too.
+
+<p align="center">
+  <img src="docs/call.png" alt="Choosing how pockets are called in 8-ball">
+</p>
 
 ## The table
 
@@ -114,17 +119,17 @@ created players can't be edited or deleted. You can make up to 12.
   <img src="docs/home.png" alt="The home screen">
 </p>
 
-| Mode | What it is |
+Pick a game and an opponent, then press **Play**. The rest is one tap away:
+
+| On the home screen | What is there |
 |---|---|
-| **Play vs Computer** | Pick an opponent and a match length. |
-| **Pass & play** | Two players on one phone. |
-| **Play nearby** | Two phones in the same room, over Wi-Fi or Bluetooth. |
-| **Computer vs Computer** | Choose two players and watch them settle it. |
-| **Tournament** | A knockout for up to eight people and computer players. |
+| **With friends** | Two players on one phone, two phones in the same room, or a tournament. |
 | **Practice** | Drills for each game, or the table to yourself. |
+| **Watch** | Choose two computer players and watch them settle it, or open your saved replays. |
+| **Cues** | The cue workshop. |
 
 **Stop when you like.** Leave a game before the end and **Continue** takes it up again where you left
-it. 8-ball, 9-ball and snooker each keep their own.
+it. 8-ball, 9-ball and snooker each keep their own, with the rules they were started with.
 
 **Skip the wait.** When the computer is on a long break, pause and press **Fast forward**. The table
 goes straight to the position it leaves you.
@@ -133,7 +138,13 @@ goes straight to the position it leaves you.
   <img src="docs/pause.png" alt="The pause menu with Fast forward">
 </p>
 
-### Play nearby
+### With friends
+
+<p align="center">
+  <img src="docs/friends.png" alt="One phone, two phones or a tournament">
+</p>
+
+### Two phones
 
 <p align="center">
   <img src="docs/nearby.png" alt="Hosting or joining a nearby game">
@@ -143,7 +154,7 @@ One phone hosts and the other joins. On the same Wi-Fi the game is found by itse
 use Bluetooth between two paired phones. You watch your friend line up, and their shot plays out on
 your table. Both phones need the same version of Moonrack.
 
-### Tournaments
+### Tournament
 
 <p align="center">
   <img src="docs/tournament.png" alt="A tournament bracket">
@@ -163,13 +174,16 @@ a par time for up to three stars.
 
 ### Settings
 
-Set it up how you like it:
+Five tabs, in plain words:
 
-- **Match:** single frame, best of 3, 5 or 7, or first to win two in a row.
-- **Break:** decided by coin toss or by a lag to the head cushion; alternate breaks or winner breaks.
-- **Shot clock:** off, 20, 30 or 45 seconds.
-- **Extra rules:** call the pocket for the 8-ball, and foul and a miss in snooker.
-- **Cloth:** six colours, and a table speed slider from slow and grippy to fast and slick.
+- **Match:** one frame, best of 3, 5 or 7, or two in a row; and 20, 30 or 45 seconds for each shot, or
+  no limit.
+- **Rules:** who breaks first (a coin toss, or each player rolls a ball and the nearest to the cushion
+  starts), who breaks next, and *foul and a miss* in snooker.
+- **Table:** six cloth colours, and a speed from slow to fast that shows how far a ball will roll.
+- **Players:** names and faces for Players 1 and 2.
+- **Sound & screen:** the table, the table and the crowd, or silence; and whether the screen turns with
+  the phone.
 
 <p align="center">
   <img src="docs/settings.png" alt="The settings screen">

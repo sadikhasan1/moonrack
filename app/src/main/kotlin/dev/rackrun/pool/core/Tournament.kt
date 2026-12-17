@@ -8,7 +8,7 @@ import kotlin.random.Random
  * be played on that phone, on a friend's phone that joined, or worked out at once between two
  * computer players, so several can be going on at the same time.
  */
-class Tournament(val entrants: List<Entrant>, val kind: Int, val format: Int, seed: Int) {
+class Tournament(val entrants: List<Entrant>, val kind: Int, val format: Int, seed: Int, val call: Int = 0) {
     /** [ai] is the computer player's place in the roster, or -1 for a person. */
     class Entrant(val name: String, val ai: Int)
 
@@ -90,9 +90,11 @@ class Tournament(val entrants: List<Entrant>, val kind: Int, val format: Int, se
 
     /** The bracket as one line of text, to keep it when the app is closed. */
     fun encode(): String {
+        // [call] is the last field: a tournament kept by an older version has none
         val sb = StringBuilder("T1;$kind;$format;$size")
         sb.append(';').append(entrants.joinToString("|") { Net.clean(it.name).replace("|", "/").replace(";", ",").replace("~", "-") + "~" + it.ai })
         sb.append(';').append(matches.joinToString("|") { "${it.a},${it.b},${it.winner},${it.fa},${it.fb},${if (it.where == "bye") "bye" else ""}" })
+        sb.append(';').append(call)
         return sb.toString()
     }
 
@@ -110,10 +112,10 @@ class Tournament(val entrants: List<Entrant>, val kind: Int, val format: Int, se
     companion object {
         fun decode(s: String?): Tournament? {
             val p = s?.split(";") ?: return null
-            if (p.size != 6 || p[0] != "T1") return null
+            if (p.size !in 6..7 || p[0] != "T1") return null
             return try {
                 val es = p[4].split("|").map { val q = it.split("~"); Entrant(q[0], q[1].toInt()) }
-                val t = Tournament(es, p[1].toInt(), p[2].toInt(), 0)
+                val t = Tournament(es, p[1].toInt(), p[2].toInt(), 0, p.getOrNull(6)?.toInt()?.coerceIn(0, 2) ?: 0)
                 val ms = p[5].split("|")
                 if (ms.size != t.matches.size) return null
                 for ((k, m) in t.matches.withIndex()) {
@@ -138,7 +140,7 @@ class Tournament(val entrants: List<Entrant>, val kind: Int, val format: Int, se
          * Two computer players play the match out, out of sight: the same thinking and the same
          * table as a game that is watched, only without the waiting. Returns the frames each won.
          */
-        fun simulate(kind: Game, format: Int, a: AiProfile, b: AiProfile, rng: Random, stop: () -> Boolean = { false }): IntArray {
+        fun simulate(kind: Game, format: Int, a: AiProfile, b: AiProfile, rng: Random, call: Int = 0, stop: () -> Boolean = { false }): IntArray {
             val frames = IntArray(2)
             var breaker = rng.nextInt(2)
             var streakOf = -1
@@ -147,7 +149,7 @@ class Tournament(val entrants: List<Entrant>, val kind: Int, val format: Int, se
             while (!stop()) {
                 val w = World(false)
                 w.rack(rng, kind)
-                val g = EightBall(Mode.VS_AI, false, kind)
+                val g = EightBall(Mode.VS_AI, call >= 1, kind, call == 2)
                 g.current = breaker
                 var shots = 0
                 while (g.winner < 0 && shots < 400 && !stop()) {
@@ -161,7 +163,7 @@ class Tournament(val entrants: List<Entrant>, val kind: Int, val format: Int, se
                         w.balls[0].x = s.cueX
                         w.balls[0].y = s.cueY
                     }
-                    if (g.needsCall(w)) g.calledPocket = s.pocket.coerceIn(0, 5)
+                    if (g.needsCall(w)) g.calledPocket = if (g.callAll && !g.onEight(w)) s.pocket else s.pocket.coerceIn(0, 5)
                     g.ballInHand = false
                     w.log.reset()
                     val start = w.copy()

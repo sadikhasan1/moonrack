@@ -251,6 +251,61 @@ class CoreTest {
         o = g.resolve(w); assertTrue(o.eightRespotted); assertFalse(w.balls[8].potted); assertEquals(-1, o.winner)
     }
 
+    @Test fun everyShotCalled() {
+        fun game() = EightBall(Mode.TWO_PLAYER, true, Game.EIGHT, true)
+        fun shot(g: EightBall, called: Int, vararg down: Pair<Int, Int>): Pair<World, Outcome> {
+            val w = World(false); w.rack(Random(2)); w.log.reset()
+            w.log.firstHit = down[0].first
+            for ((id, pk) in down) { w.log.potted += id; w.balls[id].potted = true; w.balls[id].pocket = pk }
+            g.calledPocket = called; g.ballInHand = false
+            return w to g.resolve(w)
+        }
+        // nothing is called on the break, everything after it is
+        var g = game(); val fresh = World(false).also { it.rack(Random(2)) }
+        assertFalse(g.needsCall(fresh)); g.breakShot = false; assertTrue(g.needsCall(fresh))
+        // the ball in the called pocket decides the groups, even when another drops first
+        var o = shot(g, 3, 12 to 1, 2 to 3).second
+        assertEquals(Group.SOLIDS, o.assigned); assertEquals(0, g.current); assertEquals(-1, g.calledPocket)
+        // open table, wrong pocket: no groups, no foul, the turn passes
+        g = game(); g.breakShot = false
+        o = shot(g, 4, 2 to 3).second
+        assertNull(o.foul); assertNull(o.assigned); assertTrue(o.turnChanged); assertEquals(1, g.current); assertFalse(g.ballInHand)
+        // groups set: the called pocket keeps the turn, another one or the other group's ball does not
+        for ((id, pk, keeps) in listOf(Triple(2, 3, true), Triple(2, 4, false))) {
+            g = game(); g.breakShot = false; g.groups[0] = Group.SOLIDS; g.groups[1] = Group.STRIPES
+            o = shot(g, 3, id to pk).second
+            assertNull(o.foul); assertEquals(keeps, !o.turnChanged)
+        }
+        g = game(); g.breakShot = false; g.groups[0] = Group.SOLIDS; g.groups[1] = Group.STRIPES
+        o = shot(g, 3, 2 to 1, 12 to 3).second; assertTrue(o.turnChanged)
+        // only 8-ball is played this way
+        assertFalse(EightBall(Mode.TWO_PLAYER, true, Game.NINE, true).callAll)
+        // a tournament keeps its rule; one saved before there was one plays without calls
+        val es = List(3) { Tournament.Entrant("P$it", -1) }
+        val saved = Tournament(es, 0, 1, 5, 2).encode()
+        assertEquals(2, Tournament.decode(saved)!!.call)
+        assertEquals(0, Tournament.decode(saved.substringBeforeLast(';'))!!.call)
+        // the computer calls what it plays: frames finish, and its pots mostly count
+        var pots = 0; var counted = 0
+        for (seed in 1..4) {
+            val rng = Random(seed); val w = World(false); w.rack(rng)
+            val h = EightBall(Mode.VS_AI, true, Game.EIGHT, true); val cue = CueConfig.house(); var n = 0
+            while (h.winner < 0 && n++ < 400) {
+                if (w.balls[0].potted) h.placeCueDefault(w)
+                val s = Ai.think(w, h, cue, 2, rng)
+                if (s.place) { w.balls[0].x = s.cueX; w.balls[0].y = s.cueY }
+                val calls = h.needsCall(w)
+                if (calls) h.calledPocket = s.pocket
+                h.ballInHand = false; w.log.reset(); w.strike(s.angle, s.speedFrac * cue.maxSpeed(), s.side, s.top, s.elev); run(w)
+                val r = h.resolve(w)
+                if (calls && r.foul == null && w.log.potted.any { it != 0 }) { pots++; if (!r.turnChanged) counted++ }
+            }
+            assertTrue("frame did not finish", h.winner >= 0)
+        }
+        println("called pots $counted of $pots")
+        assertTrue("$counted of $pots", counted > pots * 0.8)
+    }
+
     private fun selfPlay(level: Int, seed: Int): Pair<Int, Int> {
         val rng = Random(seed)
         val w = World(false); w.rack(rng)

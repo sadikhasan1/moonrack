@@ -1022,7 +1022,7 @@ object Ai {
         return AiShot(atan2(b.y - cb.y, b.x - cb.x), if (game.snooker) 0.28f else 0.5f, 0f, 0f, game.ballInHand, cb.x, cb.y, 0)
     }
 
-    private fun firstEightPocket(sim: World): Int = if (sim.balls[8].potted) sim.balls[8].pocket else 0
+    private fun firstEightPocket(sim: World): Int = if (sim.balls[8].potted) sim.balls[8].pocket else -1
 
     /** Adds every direct pot of the [targets] from a cue ball at (cueX, cueY). */
     private fun collect(w: World, cueX: Float, cueY: Float, targets: List<Int>, out: ArrayList<Cand>, onlyPocket: Int) {
@@ -1115,7 +1115,7 @@ object Ai {
         if (nineIn) return 10f
         if (eightIn) return if (!game.callPocket || pocket < 0 || sim.balls[8].pocket == pocket) 10f else -10f
         // in 9-ball anything that drops off a good hit is the shooter's own
-        val own = log.potted.filter { it != 0 && (nine || game.isLegalTarget(base, it)) }
+        val own = log.potted.filter { it != 0 && (nine || game.isLegalTarget(base, it)) && (!game.callAll || sim.balls[it].pocket == pocket) }
         if (own.isEmpty()) {
             if (!log.railAfterContact && log.potted.isEmpty()) return -3f
             // A legal miss is a safety: the less the other player is left to shoot at, the better.

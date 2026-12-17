@@ -84,8 +84,9 @@ object Net {
      * 2: the host's cloth goes with the game, so both phones play the same table.
      * 3: snooker's free ball, play again, foul and a miss and conceding.
      * 4: a slow ball out over a hole drops.
+     * 5: 8-ball with the pocket called for every shot.
      */
-    const val VERSION = 4
+    const val VERSION = 5
     const val PORT = 47860
     const val SERVICE = "_moonrack._tcp."
     const val BT_UUID = "6f1c5e2a-3b9d-4f0e-9a51-2d7c8e4b6a10"
@@ -98,9 +99,9 @@ object Net {
 
     fun hello(h: Hello) = listOf("HI", VERSION, clean(h.name), h.face, h.bg, h.cue.encode()).joinToString("\t")
 
-    class Go(val kind: Int, val format: Int, val seed: Int, val breaker: Int, val callPocket: Boolean, val breakRule: Int, val cloth: Float, val missRule: Boolean = false)
+    class Go(val kind: Int, val format: Int, val seed: Int, val breaker: Int, val call: Int, val breakRule: Int, val cloth: Float, val missRule: Boolean = false)
 
-    fun go(g: Go) = listOf("GO", g.kind, g.format, g.seed, g.breaker, if (g.callPocket) 1 else 0, g.breakRule, f(g.cloth), if (g.missRule) 1 else 0).joinToString("\t")
+    fun go(g: Go) = listOf("GO", g.kind, g.format, g.seed, g.breaker, g.call, g.breakRule, f(g.cloth), if (g.missRule) 1 else 0).joinToString("\t")
 
     class Shot(
         val angle: Float, val speedFrac: Float, val side: Float, val top: Float, val elev: Float,
