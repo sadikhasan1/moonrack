@@ -39,6 +39,9 @@ class Sfx(ctx: Context) {
     var enabled = true
     /** Audience reactions, from public-domain and CC0 recordings (see NOTICE). */
     var crowdOn = true
+
+    /** While a turn is fast-forwarded: the table and the crowd are not heard. */
+    var hush = false
     private val crowd = IntArray(9)
     private var roomId = 0
     private var roomStream = 0
@@ -47,7 +50,7 @@ class Sfx(ctx: Context) {
     private var room3Id = 0
     private var room3Stream = 0
     private var roomOn = false
-    /** The chalking recording cut after 2, 3, 4, 5, 6 and all 7 twists. */
+    /** The chalking recording, made up into clips of 2 to 7 twists. */
     private val chalkIds = IntArray(6)
 
     init {
@@ -68,11 +71,8 @@ class Sfx(ctx: Context) {
         } catch (e: Exception) {
             // The menu click is optional.
         }
-        // the chalking clip is not shipped until there is one free to share; without it this stays silent
-        for (k in chalkIds.indices) {
-            val res = ctx.resources.getIdentifier("chalk_${k + 2}", "raw", ctx.packageName)
-            if (res != 0) chalkIds[k] = pool.load(ctx, res, 1)
-        }
+        val chalks = intArrayOf(R.raw.chalk_2, R.raw.chalk_3, R.raw.chalk_4, R.raw.chalk_5, R.raw.chalk_6, R.raw.chalk_7)
+        for (k in chalkIds.indices) chalkIds[k] = pool.load(ctx, chalks[k], 1)
     }
 
     /** Someone chalking their cue: the cue that it is the player's turn again. */
@@ -90,7 +90,7 @@ class Sfx(ctx: Context) {
         }
         val id = chalkIds[k]
         if (id == 0) return
-        // the recording is already quiet and muffled, as if from the other side of the table;
+        // the recording is already quiet, as if from the other side of the table;
         // each time a touch louder or softer, a touch higher or lower
         val v = 0.8f + rng.nextFloat() * 0.2f
         pool.play(id, v * 0.9f, v, 1, 0, 0.95f + rng.nextFloat() * 0.1f)
@@ -114,7 +114,7 @@ class Sfx(ctx: Context) {
     /** Plays a sound; [vol] follows how hard the hit was, and the pitch varies a little so repeats don't sound identical. */
     /** [close] lets the same kind of sound follow itself at once, for the clatter of racking; keep those quiet. */
     fun play(type: Int, vol: Float, close: Boolean = false) {
-        if (!enabled || ids[type] == 0) return
+        if (!enabled || hush && type != Sound.CLICK || ids[type] == 0) return
         // The same kind of sound is not restarted within 55 ms, and table sounds keep some headroom:
         // overlapping full-volume clicks are what made the break distort.
         val now = android.os.SystemClock.uptimeMillis()
@@ -131,7 +131,7 @@ class Sfx(ctx: Context) {
 
     /** Plays an audience reaction, a little off-centre so it sits behind the table sounds. */
     fun crowd(kind: Int, vol: Float) {
-        if (!enabled || !crowdOn || crowd[kind] == 0) return
+        if (!enabled || hush || !crowdOn || crowd[kind] == 0) return
         val v = (vol * CROWD_GAIN).coerceIn(0.02f, 1f)
         val pan = rng.nextFloat() * 0.3f
         // the timed let-down keeps its natural speed so it lands on the miss

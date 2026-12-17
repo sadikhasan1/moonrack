@@ -4,12 +4,28 @@ import kotlin.math.sqrt
 
 /** Table geometry in metres. Origin is the top-left corner of the playing surface, x right, y down. */
 object Table {
-    const val W = 2.24f
-    const val H = 1.12f
-    const val R = 0.03f
-    const val HEAD_X = W * 0.25f
-    const val FOOT_X = W * 0.75f
+    /** Playing surface and ball size. They change with [use]: a pool table, or a larger snooker table. */
+    var W = 2.24f
+        private set
+    var H = 1.12f
+        private set
+    var R = 0.03f
+        private set
+    var HEAD_X = W * 0.25f
+        private set
+    var FOOT_X = W * 0.75f
+        private set
 
+    /** True while the snooker table is in use. */
+    var snooker = false
+        private set
+
+    /** Snooker's D: the semicircle on the baulk line, of radius [D_R], centred on the brown spot. */
+    var D_R = 0f
+        private set
+
+    /** Snooker's colour spots (yellow, green, brown, blue, pink, black), as x, y pairs. */
+    val spots = FloatArray(12)
     /** A cushion nose or pocket jaw. Balls bounce off segments; segment ends act as rounded points. */
     class Seg(val ax: Float, val ay: Float, val bx: Float, val by: Float, val cushion: Boolean)
 
@@ -23,16 +39,55 @@ object Table {
         val hx: Float, val hy: Float, val hr: Float,
     )
 
-    /** Distance from the table corner to where each cushion starts (corner mouth = 2.05 ball widths). */
-    val CORNER_CUT = 2.05f * 2f * R / sqrt(2f)
+    /** Distance from the table corner to where each cushion starts (corner mouth = 2.05 ball widths on pool). */
+    var CORNER_CUT = 0f
+        private set
 
     /** Half the width of a side pocket mouth. */
-    const val SIDE_HALF = 2.2f * R
+    var SIDE_HALF = 0f
+        private set
 
-    val segs: List<Seg>
-    val pockets: List<Pocket>
+    var segs: List<Seg> = emptyList()
+        private set
+    var pockets: List<Pocket> = emptyList()
+        private set
 
     init {
+        use(false)
+    }
+
+    /**
+     * Sets the table up for pool (2.24 by 1.12 m, 60 mm balls) or snooker (3.4 by 1.7 m, 52.5 mm
+     * balls, tighter pockets, a baulk line and D, and the colours' spots).
+     */
+    fun use(snooker: Boolean) {
+        if (this.snooker == snooker && segs.isNotEmpty()) return
+        this.snooker = snooker
+        if (snooker) {
+            W = 3.4f; H = 1.7f; R = 0.02625f
+            HEAD_X = W * 0.2065f
+            FOOT_X = W * 0.75f
+            D_R = H * 0.164f
+            val cy = H / 2
+            val sp = floatArrayOf(
+                HEAD_X, cy + D_R, HEAD_X, cy - D_R, HEAD_X, cy,
+                W / 2, cy, W * 0.75f, cy, W - 0.309f, cy,
+            )
+            sp.copyInto(spots)
+        } else {
+            W = 2.24f; H = 1.12f; R = 0.03f
+            HEAD_X = W * 0.25f
+            FOOT_X = W * 0.75f
+            D_R = 0f
+        }
+        build()
+    }
+
+    private fun build() {
+        // snooker pockets take a ball with less to spare
+        val mouth = if (snooker) 1.78f else 2.05f
+        CORNER_CUT = mouth * 2f * R / sqrt(2f)
+        SIDE_HALF = (if (snooker) 1.95f else 2.2f) * R
         val c = CORNER_CUT
         val m = SIDE_HALF
         val jc = 2.4f * R

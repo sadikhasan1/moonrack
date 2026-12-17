@@ -249,7 +249,7 @@ class AiProfile(
                 else -> ""
             }
             return AiProfile(
-                name, title, "$speed and $hit.$style Rated $rating.",
+                name, title, "$speed and $hit.$style",
                 if (rating >= 90) 2 else if (rating >= 65) 1 else 0, (0.75f - (rating - 60) * 0.017f).coerceAtLeast(0.07f),
                 0.85f + power * 0.04f, 1f, pace * 0.6f, pace * 1.4f, looks?.get(0) ?: C[pick(13, C.size)], cue, flair, caution, extra,
                 looks != null,

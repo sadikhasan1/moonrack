@@ -3,13 +3,14 @@ package dev.rackrun.pool
 import dev.rackrun.pool.core.*
 import org.junit.Assert.*
 import org.junit.Test
+import kotlin.math.max
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.random.Random
 
 class CoreTest {
-    private val R = Table.R
+    private val R: Float get() = Table.R
 
     private fun empty(): World {
         val w = World(false)
@@ -148,6 +149,43 @@ class CoreTest {
         assertEquals(0f, flat, 0.001f)
         assertTrue("right english curves right (down the screen when shooting +x)", right > 0.03f)
         assertEquals(-right, left, 0.005f)
+    }
+
+    @Test fun theCurveTightensUpToTheJump() {
+        // how far off the straight line the ball has bent 0.6 m up the table
+        fun bend(deg: Double, speed: Float): Float {
+            val w = empty(); put(w, 0, 0.3f, 0.56f)
+            w.strike(0f, speed, 0.4f, 0f, Math.toRadians(deg).toFloat())
+            repeat(1200) { if (w.balls[0].x < 0.9f) w.step(Phys.TICK) }
+            return w.balls[0].y - 0.56f
+        }
+        for (v in listOf(1.5f, 2.5f, 3.5f)) {
+            val b = listOf(10.0, 20.0, 30.0, 39.5).map { bend(it, v) }
+            println("bend at $v m/s: " + b.joinToString { "%.3f".format(it) })
+            for (k in 1 until b.size) assertTrue(b[k] > b[k - 1] * 1.3f)
+        }
+    }
+
+    @Test fun aBallOverTheHoleDropsAndOneOnTheLipStays() {
+        for (snooker in listOf(false, true)) try {
+            Table.use(snooker)
+            for ((i, pk) in Table.pockets.withIndex()) {
+                // from the middle of the hole towards the table
+                val dx = Table.W / 2 - pk.hx
+                val dy = Table.H / 2 - pk.hy
+                val d = hypot(dx, dy)
+                for ((share, drops) in listOf(0.85f to true, 1.05f to false)) {
+                    val w = World(false)
+                    for (b in w.balls) b.potted = true
+                    val b = w.balls[19 - 4]
+                    b.potted = false; b.pocket = -1
+                    b.x = pk.hx + dx / d * pk.hr * share; b.y = pk.hy + dy / d * pk.hr * share
+                    b.vx = 0.01f
+                    run(w)
+                    assertEquals("pocket $i, $share of the hole, snooker $snooker", drops, b.potted)
+                }
+            }
+        } finally { Table.use(false) }
     }
 
     @Test fun throwAndSpinTransfer() {
@@ -508,12 +546,12 @@ class CoreTest {
         }
         val flat = shot(0f)
         assertEquals(9, flat.log.firstHit)
-        val jump = shot(0.7f)
+        val jump = shot(0.75f)
         println("jump shot first hit: ${jump.log.firstHit}, cue ball ends at x=${jump.balls[0].x}")
         assertEquals(3, jump.log.firstHit)
         assertTrue(!jump.balls[0].potted)
         // an ordinary firm hit, not only a full-power one, clears a blocker that is close in front
-        for ((gap, speed, elev) in listOf(Triple(0.2f, 3.5f, 0.7f), Triple(0.15f, 3.5f, 0.8f), Triple(0.25f, 4.5f, 0.5f), Triple(0.4f, 5f, 0.6f))) {
+        for ((gap, speed, elev) in listOf(Triple(0.2f, 3.5f, 0.72f), Triple(0.15f, 3.5f, 0.8f), Triple(0.25f, 4.5f, 0.72f), Triple(0.4f, 5f, 0.75f))) {
             val m = empty()
             put(m, 0, 0.5f, 0.56f); put(m, 9, 0.5f + gap, 0.56f); put(m, 3, 1.6f, 0.56f)
             m.log.reset(); m.strike(0f, speed, 0f, 0f, elev); run(m)
@@ -524,6 +562,12 @@ class CoreTest {
         // a gentle raised hit does not leave the cloth
         val w = empty(); put(w, 0, 0.5f, 0.56f); put(w, 9, 0.75f, 0.56f)
         w.strike(0f, 1.2f, 0f, 0f, 0.7f); run(w)
+        // below 40 degrees not even the hardest hit leaves the cloth
+        for (deg in listOf(25.0, 32.0, 39.5)) {
+            val b = empty(); put(b, 0, 0.5f, 0.56f); put(b, 9, 0.75f, 0.56f)
+            b.strike(0f, 8f, 0f, 0f, Math.toRadians(deg).toFloat()); assertEquals(0f, b.balls[0].vz, 0f); run(b)
+            assertEquals(9, b.log.firstHit)
+        }
         assertEquals(9, w.log.firstHit)
     }
 
@@ -647,5 +691,575 @@ class CoreTest {
         assertEquals("", PlayerSpec.decode("X||80|5|5|5|5|0|0|0|0|0|0|1|zz")!!.face)
         // every new player starts with a face that can be drawn
         repeat(200) { assertNotNull(Face.pixels(PlayerSpec.fresh().build())) }
+    }
+
+    @Test fun nineBallRacksAsADiamond() {
+        val w = World(false); w.rack(Random(3), Game.NINE)
+        assertEquals(Table.FOOT_X, w.balls[1].x, 1e-5f); assertEquals(Table.H / 2, w.balls[1].y, 1e-5f)
+        // the 9 in the middle of the diamond, level with the 1
+        assertEquals(Table.H / 2, w.balls[9].y, 1e-5f); assertTrue(w.balls[9].x > w.balls[1].x)
+        for (i in 1..9) assertFalse(w.balls[i].potted)
+        for (i in 10..15) { assertTrue(w.balls[i].potted); assertEquals(-2, w.balls[i].pocket) }
+        for (a in 1..9) for (b in a + 1..9) assertTrue(hypot(w.balls[a].x - w.balls[b].x, w.balls[a].y - w.balls[b].y) > 2 * R)
+        // and the balls left out never come back into play
+        val g = EightBall(Mode.PRACTICE, false, Game.NINE)
+        repeat(40) { w.log.reset(); w.strike(Random(it).nextFloat() * 6.28f, 6f, 0f, 0f); run(w); if (w.balls[0].potted) g.placeCueDefault(w) }
+        for (i in 10..15) assertTrue(w.balls[i].potted)
+    }
+
+    /** A 9-ball table after the break with balls [on] still up and the shot given by [hit] and [down]. */
+    private fun nineShot(on: List<Int>, hit: Int, down: List<Int>, scratch: Boolean = false, rail: Boolean = true): Pair<EightBall, World> {
+        val g = EightBall(Mode.TWO_PLAYER, false, Game.NINE); g.breakShot = false; g.ballInHand = false
+        val w = World(false); w.rack(Random(2), Game.NINE)
+        for (i in 1..9) w.balls[i].potted = i !in on
+        w.log.reset(); w.log.firstHit = hit; w.log.railAfterContact = rail
+        for (d in down) { w.log.potted += d; w.balls[d].potted = true; w.balls[d].pocket = 0 }
+        if (scratch) { w.log.potted += 0; w.balls[0].potted = true }
+        return g to w
+    }
+
+    @Test fun nineBallRules() {
+        // the lowest ball must be hit first, anywhere after: ball in hand anywhere for the other player
+        var (g, w) = nineShot(listOf(3, 5, 9), 5, emptyList())
+        assertTrue(g.isLegalTarget(w, 3)); assertFalse(g.isLegalTarget(w, 5))
+        var o = g.resolve(w); assertNotNull(o.foul); assertEquals(1, g.current); assertTrue(g.ballInHand); assertFalse(g.kitchen)
+        // any ball potted off a good hit keeps the turn
+        nineShot(listOf(3, 5, 9), 3, listOf(5)).let { (g2, w2) -> o = g2.resolve(w2); assertNull(o.foul); assertEquals(0, g2.current); assertEquals(-1, o.winner) }
+        // a combination on the 9 wins
+        nineShot(listOf(3, 5, 9), 3, listOf(9)).let { (g2, w2) -> o = g2.resolve(w2); assertEquals(0, o.winner) }
+        // the 9 in on a scratch comes back up, and the turn passes with ball in hand
+        nineShot(listOf(3, 9), 3, listOf(9), scratch = true).let { (g2, w2) ->
+            o = g2.resolve(w2); assertEquals(-1, o.winner); assertFalse(w2.balls[9].potted); assertTrue(o.eightRespotted); assertEquals(1, g2.current); assertTrue(g2.ballInHand)
+        }
+        // a miss passes the turn without a foul
+        nineShot(listOf(3, 9), 3, emptyList()).let { (g2, w2) -> o = g2.resolve(w2); assertNull(o.foul); assertEquals(1, g2.current); assertFalse(g2.ballInHand) }
+        // the 9 on the break wins it (the golden break)
+        g = EightBall(Mode.TWO_PLAYER, false, Game.NINE)
+        w = World(false); w.rack(Random(2), Game.NINE); w.log.reset(); w.log.firstHit = 1; w.log.potted += 9; w.balls[9].potted = true
+        assertEquals(0, g.resolve(w).winner)
+        // a scratch on the break: ball in hand anywhere, not behind the line
+        g = EightBall(Mode.TWO_PLAYER, false, Game.NINE)
+        w = World(false); w.rack(Random(2), Game.NINE); w.log.reset(); w.log.firstHit = 1; w.log.potted += 0; w.balls[0].potted = true
+        o = g.resolve(w); assertNotNull(o.foul); assertTrue(g.ballInHand); assertFalse(g.kitchen)
+        // the break must hit the 1
+        g = EightBall(Mode.TWO_PLAYER, false, Game.NINE)
+        w = World(false); w.rack(Random(2), Game.NINE); w.log.reset(); w.log.firstHit = 4
+        assertNotNull(g.resolve(w).foul)
+        assertFalse(EightBall(Mode.TWO_PLAYER, true, Game.NINE).needsCall(w))
+    }
+
+    @Test fun theComputerPlaysNineBall() {
+        var won = 0
+        for (seed in 1..6) {
+            val rng = Random(seed)
+            val w = World(false); w.rack(rng, Game.NINE)
+            val g = EightBall(Mode.VS_AI, false, Game.NINE)
+            val prof = AiProfile.ROSTER.take(AiProfile.BUILT_IN).minBy { it.noiseDeg }
+            var shots = 0
+            while (g.winner < 0 && shots < 300) {
+                if (w.balls[0].potted) g.placeCueDefault(w)
+
+                val s = Ai.think(w, g, prof.cue, prof, rng, slips = false, touch = false)
+                if (s.place) { assertTrue(g.canPlace(w, s.cueX, s.cueY)); w.balls[0].x = s.cueX; w.balls[0].y = s.cueY }
+                g.ballInHand = false
+                w.log.reset()
+                w.strike(s.angle, s.speedFrac * prof.cue.maxSpeed(), s.side, s.top, s.elev)
+                run(w)
+                g.resolve(w)
+                shots++
+            }
+            assertTrue("rack $seed did not finish", g.winner >= 0)
+            won++
+            println("9-ball rack $seed: $shots shots")
+        }
+        assertEquals(6, won)
+    }
+
+    @Test fun theComputerAimsAtTheBallOn() {
+        val w = empty(); put(w, 0, 0.6f, 0.6f); put(w, 2, 1.2f, 0.4f); put(w, 6, 1.0f, 0.62f); put(w, 9, 1.8f, 0.9f)
+        val g = EightBall(Mode.VS_AI, false, Game.NINE); g.breakShot = false; g.ballInHand = false
+        val prof = AiProfile.ROSTER.take(AiProfile.BUILT_IN).minBy { it.noiseDeg }
+        var good = 0
+        for (seed in 1..8) {
+            val sim = w.copy(); sim.log.reset()
+            val s = Ai.think(sim, g, prof.cue, prof, Random(seed), slips = false, touch = false)
+            sim.strike(s.angle, s.speedFrac * prof.cue.maxSpeed(), s.side, s.top, s.elev); run(sim)
+            if (sim.log.firstHit == 2) good++
+        }
+        assertTrue("hit the 2 first in only $good of 8", good >= 7)
+    }
+
+    private fun snookerTable(): World { Table.use(true); return World(false).also { it.rack(Random(4), Game.SNOOKER) } }
+
+    @Test fun snookerRacksOnItsOwnTable() {
+        try {
+            val w = snookerTable()
+            assertEquals(3.4f, Table.W, 0f)
+            for (i in 1 until BALLS) assertFalse(w.balls[i].potted)
+            for (a in 0 until BALLS) for (b in a + 1 until BALLS)
+                assertTrue("$a/$b touch", hypot(w.balls[a].x - w.balls[b].x, w.balls[a].y - w.balls[b].y) > 2 * R)
+            // the black on its spot, the reds behind the pink, the cue ball in the D
+            assertEquals(Table.spots[10], w.balls[21].x, 1e-5f)
+            for (r in 1..15) assertTrue(w.balls[r].x > w.balls[20].x)
+            val g = EightBall(Mode.TWO_PLAYER, false, Game.SNOOKER)
+            assertTrue(g.canPlace(w, w.balls[0].x, w.balls[0].y))
+            assertFalse(g.canPlace(w, Table.HEAD_X + 0.05f, Table.H / 2))
+            assertFalse(g.canPlace(w, Table.HEAD_X - 0.02f, Table.H / 2 + Table.D_R + 0.05f))
+        } finally { Table.use(false) }
+    }
+
+    /** One snooker shot: [hit] first, [down] in, from a fresh rack unless [prep] changes it. */
+    private fun snookerShot(g: EightBall, w: World, hit: Int, down: List<Int>, scratch: Boolean = false): Outcome {
+        w.log.reset(); w.log.firstHit = hit
+        for (d in down) { w.log.potted += d; w.balls[d].potted = true; w.balls[d].pocket = 1 }
+        if (scratch) { w.log.potted += 0; w.balls[0].potted = true }
+        return g.resolve(w)
+    }
+
+    /** The aim line runs all the way to the ghost ball, however long and slow the shot. */
+    @Test fun theAimLineReachesTheGhostBallOnTheSnookerTable() {
+        Table.use(true)
+        try {
+            for (speed in floatArrayOf(1.4f, 1.8f, 2.5f, 4f, 7f)) {
+                val w = World(false).also { it.rack(Random(1), Game.SNOOKER) }
+                for (i in 1 until BALLS) w.balls[i].potted = true
+                w.balls[0].potted = false
+                w.balls[0].x = 0.1f
+                w.balls[0].y = Table.H / 2
+                val b = w.balls[1]
+                b.potted = false
+                b.pocket = -1
+                b.x = Table.W - 0.2f
+                b.y = Table.H / 2
+                val tr = Trace()
+                w.trace(0f, speed, 0f, 0f, 0f, 0.1f, tr)
+                for (i in 1 until tr.n) {
+                    val gap = hypot(tr.pts[i * 2] - tr.pts[i * 2 - 2], tr.pts[i * 2 + 1] - tr.pts[i * 2 - 1])
+                    assertTrue("a gap of $gap m in the line at $speed m/s", gap < 0.12f)
+                }
+                assertEquals("the line at $speed m/s", tr.gx, tr.pts[tr.n * 2 - 2], 1e-4f)
+                assertEquals("the line at $speed m/s", tr.gy, tr.pts[tr.n * 2 - 1], 1e-4f)
+                if (speed >= 2.5f) assertEquals(1, tr.hitBall)
+            }
+        } finally {
+            Table.use(false)
+        }
+    }
+
+    @Test fun snookerRules() {
+        try {
+            var w = snookerTable()
+            val g = EightBall(Mode.TWO_PLAYER, false, Game.SNOOKER)
+            assertTrue(g.isLegalTarget(w, 3)); assertFalse(g.isLegalTarget(w, 21))
+            // a red, then the black: 8 points, and the black comes back up
+            var o = snookerShot(g, w, 5, listOf(5)); assertNull(o.foul); assertEquals(1, g.scores[0]); assertTrue(g.colourOn)
+            assertTrue(g.isLegalTarget(w, 21)); assertFalse(g.isLegalTarget(w, 6))
+            o = snookerShot(g, w, 21, listOf(21)); assertNull(o.foul); assertEquals(8, g.scores[0]); assertEquals(8, g.breakPts)
+            assertFalse(w.balls[21].potted); assertEquals(Table.spots[10], w.balls[21].x, 1e-5f); assertFalse(g.colourOn)
+            // hitting a colour when on a red: foul, four points to the other player
+            o = snookerShot(g, w, 17, emptyList()); assertNotNull(o.foul); assertEquals(4, g.scores[1]); assertEquals(1, g.current); assertEquals(0, g.breakPts)
+            // potting the pink when on a red: six away
+            o = snookerShot(g, w, 4, listOf(4, 20)); assertNotNull(o.foul); assertEquals(8 + 6, g.scores[0]); assertFalse(w.balls[20].potted)
+            // in-off: ball in hand in the D
+            o = snookerShot(g, w, 6, emptyList(), scratch = true); assertNotNull(o.foul); assertTrue(g.ballInHand); assertTrue(g.kitchen)
+            // the clearance: no reds left, colours in order and they stay down
+            w = snookerTable()
+            val c = EightBall(Mode.TWO_PLAYER, false, Game.SNOOKER)
+            for (r in 1..15) w.balls[r].potted = true
+            c.breakShot = false
+            assertEquals(listOf(16), c.on(w))
+            o = snookerShot(c, w, 16, listOf(16)); assertNull(o.foul); assertTrue(w.balls[16].potted); assertEquals(listOf(17), c.on(w))
+            for (k in 17..20) snookerShot(c, w, k, listOf(k))
+            assertEquals(2 + 3 + 4 + 5 + 6, c.scores[0])
+            o = snookerShot(c, w, 21, listOf(21)); assertEquals(0, o.winner)
+            // level on the black: it is re-spotted
+            w = snookerTable()
+            val t = EightBall(Mode.TWO_PLAYER, false, Game.SNOOKER)
+            for (k in 1..20) w.balls[k].potted = true
+            t.breakShot = false; t.scores[0] = 20; t.scores[1] = 27
+            o = snookerShot(t, w, 21, listOf(21)); assertEquals(-1, o.winner); assertTrue(o.eightRespotted); assertFalse(w.balls[21].potted)
+            assertTrue(t.ballInHand); assertFalse(t.canPlayAgain)
+            // and now the first foul ends it
+            val on = t.current
+            w.balls[0].potted = false
+            o = snookerShot(t, w, -1, emptyList()); assertEquals(1 - on, o.winner); assertEquals(34, t.scores[1 - on])
+            // a foul on the last black ends the frame even when the black stays up
+            w = snookerTable()
+            val f = EightBall(Mode.TWO_PLAYER, false, Game.SNOOKER)
+            for (k in 1..20) w.balls[k].potted = true
+            f.breakShot = false; f.scores[0] = 30; f.scores[1] = 28
+            o = snookerShot(f, w, -1, emptyList()); assertEquals(1, o.winner)
+            // ...unless it leaves the scores level
+            f.winner = -1; f.current = 0; f.scores[0] = 35; f.scores[1] = 28; w.balls[0].potted = false
+            o = snookerShot(f, w, -1, emptyList()); assertEquals(-1, o.winner); assertTrue(o.eightRespotted)
+        } finally { Table.use(false) }
+    }
+
+    /** A snooker table with only the balls in [at] on it, the cue ball first, and a game in the middle of a frame. */
+    private fun lay(vararg at: Triple<Int, Float, Float>): Pair<EightBall, World> {
+        val w = World(false)
+        for (b in w.balls) { b.potted = true; b.pocket = -1 }
+        for ((i, x, y) in at) { w.balls[i].potted = false; w.balls[i].x = x; w.balls[i].y = y }
+        val g = EightBall(Mode.TWO_PLAYER, false, Game.SNOOKER)
+        g.breakShot = false; g.ballInHand = false; g.kitchen = false
+        return g to w
+    }
+
+    /** Plays a shot for real and applies the rules. */
+    private fun play(g: EightBall, w: World, angle: Float, speed: Float, elev: Float = 0f): Outcome {
+        val start = w.copy()
+        g.ballInHand = false
+        w.log.reset(); w.strike(angle, speed, 0f, 0f, elev); run(w)
+        return g.resolve(w, start)
+    }
+
+    @Test fun snookerFreeBall() {
+        Table.use(true)
+        try {
+            val y = Table.H / 2
+            // the player missed everything, and the blue hides the only red: the other one has a free ball
+            var (g, w) = lay(Triple(0, 1f, y), Triple(1, 2f, y), Triple(19, 1.2f, y), Triple(21, 3f, 0.3f))
+            var o = play(g, w, 2.2f, 0.4f)
+            // moved a little, so put the cue ball back exactly behind the blue and judge from there
+            assertEquals("Foul: 4 points", o.foul)
+            g = EightBall(Mode.TWO_PLAYER, false, Game.SNOOKER); g.breakShot = false; g.ballInHand = false
+            w = lay(Triple(0, 1f, y), Triple(1, 2f, y), Triple(19, 1.2f, y), Triple(21, 3f, 0.3f)).second
+            o = snookerShot(g, w, -1, emptyList())
+            assertTrue(g.freeBall); assertTrue(g.canPlayAgain); assertEquals("a free ball", g.onText(w)); assertTrue(g.isLegalTarget(w, 19))
+            // the blue goes as a red: one point, back on its spot, and a colour is on
+            o = snookerShot(g, w, 19, listOf(19)); assertNull(o.foul); assertEquals(1 + 4, g.scores[1]); assertTrue(g.colourOn); assertFalse(g.freeBall); assertFalse(w.balls[19].potted)
+            // nothing in the way: no free ball
+            w = lay(Triple(0, 1f, y), Triple(1, 2f, y), Triple(19, 1.2f, 0.2f)).second
+            g = EightBall(Mode.TWO_PLAYER, false, Game.SNOOKER); g.breakShot = false; g.ballInHand = false
+            snookerShot(g, w, -1, emptyList()); assertFalse(g.freeBall); assertTrue(g.canPlayAgain)
+            // one edge of the red hidden is enough
+            w = lay(Triple(0, 1f, y), Triple(1, 2f, y), Triple(19, 1.5f, y + 1.2f * Table.R)).second
+            g = EightBall(Mode.TWO_PLAYER, false, Game.SNOOKER); g.breakShot = false; g.ballInHand = false
+            snookerShot(g, w, -1, emptyList()); assertTrue(g.freeBall)
+            // a free ball left as the snooker is a foul
+            g.freeBall = true
+            val before = lay(Triple(0, 1f, y), Triple(1, 2f, y), Triple(19, 1.2f, y)).second
+            val after = before.copy(); after.log.reset(); after.log.firstHit = 19
+            assertEquals(4, g.judge(before, after)[1])
+            after.balls[19].y = 0.2f
+            assertEquals(0, g.judge(before, after)[1])
+        } finally { Table.use(false) }
+    }
+
+    @Test fun snookerTouchingBallAndJump() {
+        Table.use(true)
+        try {
+            val y = Table.H / 2
+            // resting against the red: played away from it is fair, though nothing else is hit
+            val touch = 1f + 2f * Table.R
+            var (g, w) = lay(Triple(0, 1f, y), Triple(1, touch, y), Triple(21, 3f, 0.3f))
+            assertEquals(listOf(1), g.touching(w))
+            var o = play(g, w, Math.PI.toFloat(), 0.8f); assertNull(o.foul); assertEquals(1, g.current); assertEquals(touch, w.balls[1].x, 1e-5f)
+            // played into it: a push
+            lay(Triple(0, 1f, y), Triple(1, touch, y), Triple(21, 3f, 0.3f)).let { g = it.first; w = it.second }
+            o = play(g, w, 0f, 1.5f); assertEquals("Push shot: 4 points", o.foul)
+            // jumped over the blue on to the red: a foul, worth four
+            lay(Triple(0, 1f, y), Triple(19, 1.2f, y), Triple(1, 2f, y), Triple(21, 3f, 0.3f)).let { g = it.first; w = it.second }
+            o = play(g, w, 0f, 3.5f, 0.75f); assertEquals(1, w.log.firstHit); assertEquals("Jump shot: 4 points", o.foul)
+        } finally { Table.use(false) }
+    }
+
+    @Test fun snookerPlayAgainMissAndConcede() {
+        Table.use(true)
+        try {
+            val y = Table.H / 2
+            fun table() = lay(Triple(0, 1f, y), Triple(1, 2f, y), Triple(2, 2.4f, 0.4f), Triple(3, 2.4f, 1.2f), Triple(16, 0.7f, 0.5f), Triple(21, 3f, 0.3f))
+            var (g, w) = table()
+            // without the miss rule the shot can only be handed back as the balls lie
+            var o = play(g, w, 1.5f, 1f)
+            assertNotNull(o.foul); assertEquals(1, g.current); assertTrue(g.canPlayAgain); assertFalse(g.canPutBack)
+            assertFalse(g.choose(w, EightBall.PUT_BACK))
+            val x = w.balls[0].x
+            assertTrue(g.choose(w, EightBall.PLAY_AGAIN)); assertEquals(0, g.current); assertEquals(x, w.balls[0].x, 0f); assertEquals(4, g.scores[1])
+            // it cannot be asked twice
+            assertFalse(g.choose(w, EightBall.PLAY_AGAIN))
+            // with it: put back twice, and the third miss with a red there to be hit full loses the frame
+            table().let { g = it.first; w = it.second }
+            g.missRule = true
+            for (k in 1..2) {
+                o = play(g, w, 1.5f, 1f); assertEquals("Foul and a miss: 4 points", o.foul); assertTrue(g.canPutBack)
+                if (k == 1) {
+                    // a game left here and continued still has the choice
+                    val r = EightBall(Mode.TWO_PLAYER, false, Game.SNOOKER); r.loadFoul(g.saveFoul().split("\t"))
+                    assertTrue(r.canPutBack && r.canPlayAgain && r.missRule)
+                    r.current = 1; r.breakShot = false
+                    val c = w.copy(); assertTrue(r.choose(c, EightBall.PUT_BACK)); assertEquals(1f, c.balls[0].x, 0f); assertEquals(1, r.misses)
+                }
+                assertTrue(g.choose(w, EightBall.PUT_BACK)); assertEquals(1f, w.balls[0].x, 0f); assertEquals(y, w.balls[0].y, 0f); assertEquals(0, g.current)
+                assertEquals(k == 2, g.lastChance)
+            }
+            o = play(g, w, 1.5f, 1f); assertEquals(1, o.winner); assertEquals("Three misses", o.foul)
+            // a player who needs the other to foul is never called for a miss, and only they may concede
+            table().let { g = it.first; w = it.second }
+            g.missRule = true
+            assertFalse(g.canConcede(w))
+            g.scores[1] = 80
+            assertTrue(g.canConcede(w)); assertTrue(g.hopeless(w))
+            o = play(g, w, 1.5f, 1f); assertEquals("Foul: 4 points", o.foul); assertFalse(g.canPutBack)
+            assertFalse(g.canConcede(w)); g.choose(w, EightBall.PLAY_AGAIN)
+            assertTrue(g.choose(w, EightBall.CONCEDE)); assertEquals(1, g.winner)
+        } finally { Table.use(false) }
+    }
+
+    @Test fun theComputerPlaysASnookerFrame() {
+        try {
+            val prof = AiProfile.ROSTER.take(AiProfile.BUILT_IN).minBy { it.noiseDeg }
+            for (seed in 1..2) {
+                val rng = Random(seed)
+                val w = snookerTable()
+                val g = EightBall(Mode.VS_AI, false, Game.SNOOKER)
+                var shots = 0
+                var fouls = 0
+                while (g.winner < 0 && shots < 400) {
+                    if (w.balls[0].potted) g.placeCueDefault(w)
+                    val s = Ai.think(w, g, prof.cue, prof, rng, slips = false, touch = false)
+                    if (s.place) { assertTrue(g.canPlace(w, s.cueX, s.cueY)); w.balls[0].x = s.cueX; w.balls[0].y = s.cueY }
+                    g.ballInHand = false
+                    w.log.reset()
+                    w.strike(s.angle, s.speedFrac * prof.cue.maxSpeed(), s.side, s.top, s.elev)
+                    run(w)
+                    if (g.resolve(w).foul != null) fouls++
+                    shots++
+                }
+                println("snooker frame $seed: $shots shots, $fouls fouls, ${g.scores[0]}-${g.scores[1]}")
+                assertTrue("frame $seed did not finish", g.winner >= 0)
+            }
+        } finally { Table.use(false) }
+    }
+
+    @Test fun everyDrillSitsCleanlyOnItsTable() {
+        try {
+            assertEquals(Drills.ALL.size, Drills.ALL.map { it.key }.toSet().size)
+            for (d in Drills.ALL) {
+                Table.use(d.game == Game.SNOOKER)
+                val w = World(false); d.place(w, Random(1))
+                val on = (0 until BALLS).filter { !w.balls[it].potted }
+                assertTrue(d.name, on.size > 1)
+                for (a in on) {
+                    val b = w.balls[a]
+                    assertTrue("${d.name}: ball $a off the cloth", b.x >= Table.R * 0.99f && b.x <= Table.W - Table.R * 0.99f && b.y >= Table.R * 0.99f && b.y <= Table.H - Table.R * 0.99f)
+                    for (o in on) if (o > a) assertTrue("${d.name}: $a and $o touch", hypot(b.x - w.balls[o].x, b.y - w.balls[o].y) > 2 * Table.R)
+                }
+                if (d.inOrder) assertEquals(on.filter { it > 0 }.min(), d.next(w))
+                // and nothing moves until it is hit
+                w.step(Phys.TICK); assertFalse(d.name, w.moving())
+            }
+        } finally { Table.use(false) }
+    }
+
+    @Test fun tableStateCrossesExactly() {
+        val w = World(false); w.rack(Random(9), Game.EIGHT)
+        w.log.reset(); w.strike(0.03f, 7f, 0.1f, -0.2f); run(w)
+        val line = Net.state(w)
+        val v = World(false)
+        assertTrue(Net.applyState(v, line.split("\t")))
+        for (k in 0 until BALLS) {
+            assertEquals(w.balls[k].x.toRawBits(), v.balls[k].x.toRawBits())
+            assertEquals(w.balls[k].potted, v.balls[k].potted)
+            assertEquals(w.balls[k].pocket, v.balls[k].pocket)
+        }
+        assertEquals(w.log.firstHit, v.log.firstHit); assertEquals(w.log.potted, v.log.potted); assertEquals(w.log.railAfterContact, v.log.railAfterContact)
+        val sh = Net.Shot(1.234567f, 0.7f, -0.01f, 0.02f, 0.1f, true, 0.5f, 0.6f, 3)
+        val q = Net.shot(sh).split("\t")
+        assertEquals(sh.angle.toRawBits(), Net.pf(q[1]).toRawBits())
+        assertEquals("Ann", Net.hello(Net.Hello("Ann", "1b100", 5, CueConfig.house())).split("\t")[2])
+    }
+
+    @Test fun theSnookerBreakIsAThinClipOffTheReds() {
+        Table.use(true)
+        try {
+            val bots = AiProfile.ROSTER.take(AiProfile.BUILT_IN)
+            var fouls = 0
+            var back = 0
+            var n = 0
+            val t0 = System.nanoTime()
+            for (seed in 0 until 24) {
+                val w = World(false).also { it.rack(Random(seed), Game.SNOOKER) }
+                val g = EightBall(Mode.VS_AI, false, Game.SNOOKER)
+                val prof = bots[seed % bots.size]
+                val s = Ai.think(w, g, prof.cue, prof, Random(seed))
+                assertTrue("the break is played from the D", g.canPlace(w, s.cueX, s.cueY))
+                w.balls[0].x = s.cueX; w.balls[0].y = s.cueY
+                w.log.reset(); w.strike(s.angle, s.speedFrac * prof.cue.maxSpeed(), s.side, s.top, s.elev); run(w)
+                // never a colour first: the yellow, green and brown sit right beside the cue ball
+                assertTrue("seed $seed: the break hit ball ${w.log.firstHit} first", w.log.firstHit in 1..15)
+                assertTrue("seed $seed: a break at ${s.speedFrac} of full pace is a smash, not a clip", s.speedFrac <= 0.7f)
+                if (g.judge(World(false).also { it.rack(Random(seed), Game.SNOOKER) }, w)[1] > 0) fouls++
+                if (!w.balls[0].potted && w.balls[0].x < Table.W * 0.5f) back++
+                n++
+            }
+            println("snooker breaks: $n, fouls $fouls, cue ball back in the baulk half $back, ${(System.nanoTime() - t0) / 1_000_000 / n} ms each")
+            assertTrue("too many breaks fouled: $fouls of $n", fouls <= 2)
+            assertTrue("the cue ball should mostly come back up the table: $back of $n", back >= n * 2 / 3)
+        } finally { Table.use(false) }
+    }
+
+    /** Two of the best at snooker: they should build breaks, not trade single pots. */
+    @Test fun theBestSnookerPlayersBuildBreaks() {
+        Table.use(true)
+        try {
+            val prof = AiProfile.ROSTER.filter { it.depth == 2 }.minBy { it.noiseDeg }
+            var visits = 0
+            var points = 0
+            var slowest = 0L
+            for (seed in 1..2) {
+                val rng = Random(seed)
+                val w = World(false).also { it.rack(rng, Game.SNOOKER) }
+                val g = EightBall(Mode.VS_AI, false, Game.SNOOKER)
+                var last = -1
+                var shots = 0
+                while (g.winner < 0 && shots < 70) {
+                    if (g.current != last) visits++
+                    last = g.current
+                    if (w.balls[0].potted) g.placeCueDefault(w)
+                    if (g.hopeless(w) && g.choose(w, EightBall.CONCEDE)) break
+                    val t0 = System.nanoTime()
+                    val s = Ai.think(w, g, prof.cue, prof, rng)
+                    slowest = max(slowest, (System.nanoTime() - t0) / 1_000_000)
+                    val ask = Ai.ask(g, s, prof)
+                    if (ask != 0 && g.choose(w, ask)) continue
+                    if (s.place && g.canPlace(w, s.cueX, s.cueY)) { w.balls[0].x = s.cueX; w.balls[0].y = s.cueY }
+                    g.ballInHand = false
+                    val start = w.copy()
+                    w.log.reset(); w.strike(s.angle, s.speedFrac * prof.cue.maxSpeed(), s.side, s.top, s.elev); run(w)
+                    g.resolve(w, start)
+                    shots++
+                }
+                points += g.scores[0] + g.scores[1]
+                // what the name cards show of each player's last visit, and that it survives being saved
+                for (k in 0..1) {
+                    assertEquals(g.visit[k].isEmpty(), g.visitPts[k] == 0)
+                    assertTrue(g.visit[k].size <= g.visitPts[k])
+                }
+                val back = EightBall(Mode.VS_AI, false, Game.SNOOKER).also { it.loadVisits(g.saveVisits()) }
+                for (k in 0..1) { assertEquals(g.visit[k], back.visit[k]); assertEquals(g.visitPts[k], back.visitPts[k]) }
+            }
+            println("snooker breaks built: $points points in $visits visits, slowest shot thought over for $slowest ms")
+            assertTrue("$points points in $visits visits is not break building", points >= visits * 4)
+        } finally { Table.use(false) }
+    }
+
+    @Test fun twoPhonesPlayAGameOverASocket() {
+        for (kind in listOf(Game.EIGHT, Game.SNOOKER)) try {
+            Table.use(kind == Game.SNOOKER)
+            val server = java.net.ServerSocket(0)
+            val inbox = arrayOf(java.util.concurrent.LinkedBlockingQueue<String>(), java.util.concurrent.LinkedBlockingQueue<String>())
+            var hostSock: java.net.Socket? = null
+            val t = Thread { hostSock = server.accept() }; t.start()
+            val guestSock = java.net.Socket("127.0.0.1", server.localPort); t.join()
+            val links = arrayOf(
+                Link(hostSock!!.getInputStream(), hostSock!!.getOutputStream(), hostSock!!),
+                Link(guestSock.getInputStream(), guestSock.getOutputStream(), guestSock),
+            )
+            for (k in 0..1) links[k].onLine = { inbox[k].put(it) }
+            // both phones rack from the same seed
+            val worlds = Array(2) { World(false).also { w -> w.rack(Random(77), kind) } }
+            val games = Array(2) { EightBall(Mode.TWO_PLAYER, false, kind).also { it.missRule = true } }
+            // in snooker players who foul now and then, so that what can be asked for after one is played through too
+            val prof = AiProfile.ROSTER.take(AiProfile.BUILT_IN).sortedBy { it.noiseDeg }.let { if (kind == Game.SNOOKER) it.last() else it[0] }
+            var asked = 0
+            val rng = Random(5)
+            var shots = 0
+            while (games[0].winner < 0 && shots < 300) {
+                val who = games[0].current
+                val other = 1 - who
+                val w = worlds[who]
+                val g = games[who]
+                if (w.balls[0].potted) { g.placeCueDefault(w); worlds[other].balls[0].set(w.balls[0]); games[other].placeCueDefault(worlds[other]) }
+                val s = Ai.think(w, g, prof.cue, prof, rng, slips = false, touch = false)
+                val pick = if (g.hopeless(w)) EightBall.CONCEDE else if (g.canPutBack && rng.nextBoolean()) EightBall.PUT_BACK else if (g.canPlayAgain && rng.nextInt(3) == 0) EightBall.PLAY_AGAIN else 0
+                if (pick != 0) {
+                    assertTrue(g.choose(w, pick)); assertTrue(games[other].choose(worlds[other], pick)); asked++
+                    for (k in 0 until BALLS) assertEquals(w.balls[k].x.toRawBits(), worlds[other].balls[k].x.toRawBits())
+                    assertEquals(games[0].current, games[1].current)
+                    continue
+                }
+                if (s.place && g.canPlace(w, s.cueX, s.cueY)) { w.balls[0].x = s.cueX; w.balls[0].y = s.cueY }
+                val start = w.copy()
+                links[who].send(Net.shot(Net.Shot(s.angle, s.speedFrac, s.side, s.top, s.elev, g.ballInHand, w.balls[0].x, w.balls[0].y, s.pocket)))
+                g.ballInHand = false
+                w.log.reset(); w.strike(s.angle, s.speedFrac * prof.cue.maxSpeed(), s.side, s.top, s.elev); run(w)
+                // as on the phone: the shooter sends its table and takes it back through the same message
+                val mine = Net.state(w)
+                links[who].send(mine)
+                assertTrue(Net.applyState(w, mine.split("\t")))
+                // the other phone plays the shot it was sent, then takes the shooter's table
+                val shotLine = inbox[other].poll(5, java.util.concurrent.TimeUnit.SECONDS)!!.split("\t")
+                assertEquals("SHOT", shotLine[0])
+                val v = worlds[other]
+                if (shotLine[6] == "1") { v.balls[0].x = Net.pf(shotLine[7]); v.balls[0].y = Net.pf(shotLine[8]) }
+                games[other].ballInHand = false
+                val start2 = v.copy()
+                v.log.reset(); v.strike(Net.pf(shotLine[1]), Net.pf(shotLine[2]) * prof.cue.maxSpeed(), Net.pf(shotLine[3]), Net.pf(shotLine[4]), Net.pf(shotLine[5])); run(v)
+                val st = inbox[other].poll(5, java.util.concurrent.TimeUnit.SECONDS)!!.split("\t")
+                // the other phone's own run of the shot must already end where the shooter's did:
+                // the snap after it is only a safety net, not what makes the two tables agree
+                for (k in 0 until BALLS) {
+                    assertEquals("$kind shot $shots: ball $k potted on its own run", w.balls[k].potted, v.balls[k].potted)
+                    if (!w.balls[k].potted) {
+                        assertEquals("$kind shot $shots: ball $k x on its own run", w.balls[k].x, v.balls[k].x, 0f)
+                        assertEquals("$kind shot $shots: ball $k y on its own run", w.balls[k].y, v.balls[k].y, 0f)
+                    }
+                }
+                assertTrue(Net.applyState(v, st))
+                val o1 = games[who].resolve(w, start)
+                val o2 = games[other].resolve(v, start2)
+                assertEquals(games[0].freeBall, games[1].freeBall); assertEquals(games[0].canPutBack, games[1].canPutBack)
+                assertEquals(o1.foul, o2.foul); assertEquals(o1.winner, o2.winner)
+                assertEquals(games[0].current, games[1].current)
+                assertArrayEquals(games[0].scores, games[1].scores)
+                assertEquals(games[0].groups.toList(), games[1].groups.toList())
+                for (k in 0 until BALLS) {
+                    assertEquals("ball $k after shot $shots", w.balls[k].potted, v.balls[k].potted)
+                    assertEquals(w.balls[k].x.toRawBits(), v.balls[k].x.toRawBits())
+                }
+                shots++
+            }
+            assertTrue("$kind game over the link did not finish", games[0].winner >= 0)
+            assertEquals(games[0].winner, games[1].winner)
+            if (kind == Game.SNOOKER) assertTrue("nothing was asked for after a foul", asked > 0)
+            println("$kind over a socket: $shots shots, $asked asked for after fouls, winner ${games[0].winner}")
+            for (l in links) l.close(); server.close()
+        } finally { Table.use(false) }
+    }
+
+    @Test fun aTournamentRunsToAChampion() {
+        for (n in 2..8) {
+            val es = (0 until n).map { Tournament.Entrant("P$it", if (it % 2 == 0) -1 else it) }
+            val t = Tournament(es, 0, 1, n * 31)
+            assertEquals(if (n <= 2) 2 else if (n <= 4) 4 else 8, t.size)
+            // nobody meets a bye in a played match, and everyone is in the draw once
+            val firsts = t.matches.filter { it.round == 0 }
+            assertEquals(n, firsts.sumOf { (if (it.a >= 0) 1 else 0) + (if (it.b >= 0) 1 else 0).toInt() })
+            assertTrue(firsts.all { it.a >= 0 })
+            // the byes are spread over the two halves of the draw
+            if (t.size == 8 && n >= 6) assertTrue(firsts.take(2).any { it.b >= 0 } && firsts.drop(2).any { it.b >= 0 })
+            var guard = 0
+            while (t.champion < 0 && guard++ < 20) {
+                val ready = t.matches.filter { it.ready }
+                assertTrue("stuck with $n players", ready.isNotEmpty())
+                // matches of a round go on at the same time, finished in any order
+                for (m in ready.reversed()) t.report(m.id, m.a < m.b, 2, 1)
+            }
+            assertEquals(0, t.champion)
+            val back = Tournament.decode(t.encode())!!
+            assertEquals(t.champion, back.champion)
+            assertEquals(t.entrants.map { it.name }, back.entrants.map { it.name })
+            assertEquals(t.lines(), back.lines())
+        }
+        assertNull(Tournament.decode("nonsense"))
+    }
+
+    @Test fun twoComputerPlayersPlayAMatchOutOfSight() {
+        val p = AiProfile.ROSTER.take(AiProfile.BUILT_IN)
+        val f = Tournament.simulate(Game.EIGHT, 1, p[0], p[1], Random(4))
+        assertEquals(2, maxOf(f[0], f[1]))
+        assertTrue(minOf(f[0], f[1]) <= 1)
+        println("best of 3, simulated: ${f[0]}-${f[1]}")
     }
 }

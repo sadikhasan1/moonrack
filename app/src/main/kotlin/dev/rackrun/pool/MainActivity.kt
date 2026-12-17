@@ -14,6 +14,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         view = GameView(this)
+        view.applyRotation()
         setContentView(view)
         immersive()
         if (Build.VERSION.SDK_INT >= 33) {

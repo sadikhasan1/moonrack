@@ -3,6 +3,7 @@ package dev.rackrun.pool.core
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -10,7 +11,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-private const val R = Table.R
+private val R: Float get() = Table.R
 
 /** A shot the computer has decided on. [speedFrac] is a fraction of the cue's top speed; side/top are tip offsets. */
 class AiShot(
@@ -26,6 +27,8 @@ class AiShot(
     val elev: Float = 0f,
     /** True when this is a hard shot that the player did not quite get right: see [Ai.think]. */
     val slipped: Boolean = false,
+    /** How good the player thinks the shot is: about 2 and up for a pot, below 0 for a safety, -3 and down for a likely foul. */
+    val worth: Float = 0f,
 )
 
 /**
@@ -43,6 +46,21 @@ object Ai {
         think(world, game, cue, AiProfile.generic(level), rng)
 
     /**
+     * What a snooker player asks for after the other one's foul, having worked out [s] as their best
+     * shot: 0 to play it, or one of the choices of [EightBall.choose]. A pot is taken. With nothing to
+     * go for, a miss is put back, and a poor lie is handed back to the one who left it.
+     */
+    fun ask(game: EightBall, s: AiShot, prof: AiProfile): Int = when {
+        !game.canPlayAgain || s.worth >= 1f -> 0
+        game.canPutBack && game.misses < 4 && prof.depth > 0 -> EightBall.PUT_BACK
+        s.worth < POOR_LIE -> EightBall.PLAY_AGAIN
+        else -> 0
+    }
+
+    /** Below this even the best safety gives the other player a chance, or a foul is likely. */
+    private const val POOR_LIE = -1.5f
+
+    /**
      * With [slips], a bank, combination or curve shot carries a small chance of not coming off: the
      * ball just misses, or the cue ball is hit a little too hard, too soft or with the wrong spin.
      * Plain pots, safeties and the break are never touched.
@@ -54,9 +72,12 @@ object Ai {
         val level = prof.depth
         val base = world.copy()
         val cb = base.balls[0]
-        if (game.breakShot) return breakShot(base, prof, rng)
+        if (game.breakShot) return if (game.snooker) snookerBreak(base, game, cue, prof, rng) else breakShot(base, prof, rng)
+        val snooker = game.snooker
+        chasing.set(goingForMaximum(base, game, prof))
+        val aimErr = prof.noiseDeg * if (snooker) SNOOKER_AIM else 1f
 
-        val legal = (1..15).filter { !base.balls[it].potted && game.isLegalTarget(base, it) }
+        val legal = (1 until BALLS).filter { !base.balls[it].potted && game.isLegalTarget(base, it) }
         val cands = ArrayList<Cand>()
         if (game.ballInHand) {
             cb.potted = true // keep the cue ball out of the way while trying positions
@@ -104,26 +125,57 @@ object Ai {
         var potTop = 0f
         // True once some shot has been found that pots a ball when played out.
         var potFound = false
-        if (level == 0) {
+        // the strongest players think a snooker shot through; null when there is nothing plain to play
+        val deep = if (snooker && level == 2) lookAhead(base, game, cue, prof, legal, cands, aimErr * 0.017453292f) else null
+        if (deep != null) {
+            pick = deep.s
+            kind = deep.kind
+            bestVal = deep.worth
+        } else if (level == 0) {
             if (cands.isNotEmpty()) {
                 val c = cands[rng.nextInt(min(3, cands.size))]
                 val p = (estimate(c, cue) * prof.powerMul * (0.85f + rng.nextFloat() * 0.4f)).coerceIn(0.15f, 1f)
                 pick = shot(c, c.angle, p, 0f, game.ballInHand)
-            }
+                bestVal = 1f
+            } else bestVal = -2f
         } else {
             // 1. Direct pots, played out at a few speeds and spins.
-            val powers = if (level == 1) floatArrayOf(1f) else floatArrayOf(0.85f, 1.05f, 1.35f)
+            // snooker is a game of touch on a big table: nobody rams a pot in at one and a third times the pace
+            val powers = if (level == 1) (if (snooker) floatArrayOf(0.85f, 1.05f, 1.3f) else floatArrayOf(1f)) else if (snooker) floatArrayOf(0.75f, 0.9f, 1.05f, 1.3f) else floatArrayOf(0.85f, 1.05f, 1.35f)
             val spins = if (level == 1) floatArrayOf(0f) else floatArrayOf(0f, 0.75f, -0.75f)
-            for (c in cands.take(if (level == 1) 4 else 5)) for (pm in powers) for (sp in spins) {
-                val p = (estimate(c, cue) * pm * prof.powerMul).coerceIn(0.14f, 1f)
+            // a heavy arm shows a little in snooker, never as a pot rammed in
+            val arm = if (snooker) 1f + (prof.powerMul - 1f) * 0.25f else prof.powerMul
+            val tryList = ArrayList(cands.take(if (level == 1) 4 else 5))
+            // With a colour on every one of them gets a look, the most valuable first: the black, pink and
+            // blue into either of their two best pockets.
+            if (snooker && game.colourOn) {
+                tryList.clear()
+                for (id in 21 downTo 16) tryList += cands.filter { it.ball == id }.take(if (id >= 19) 2 else 1)
+            }
+            val gone = HashSet<Cand>()
+            for (c in tryList) for (pm in powers) for (sp in spins) {
+                // the firmest pace in snooker is only for a pot that does not reach at a gentler one
+                if (snooker && pm > 1.1f && c in gone) continue
+                val p = (estimate(c, cue, snooker) * pm * arm).coerceIn(0.1f, 1f)
                 val top = sp * cue.maxOffset()
                 val speed = p * cue.maxSpeed()
                 val ang = refine(base, c, speed, top)
                 val sim = simulate(base, c.cx, c.cy, ang, speed, top)
                 var v = evaluate(base, sim, game, c.ball, c.pocket) + c.score * 0.05f
-                if (v >= 2f) potFound = true
+                // whether the ball goes, whatever it is worth: a colour that spoils a 147 is still a pot
+                val drops = sim.balls[c.ball].potted && !sim.balls[0].potted
+                if (v >= 2f || drops) potFound = true
+                if (drops) gone += c
                 // A pot that a slightly off hit would miss is marked down, more so by a cautious player.
-                if (v >= 2f && level == 2 && !robust(base, c, ang, speed, top, max(0.0045f, prof.noiseDeg * 0.026f))) v -= 1.2f + prof.caution * 2f
+                if (snooker) {
+                    // In snooker the shot is weighed by the chance that this player makes it: a black that
+                    // goes three times in four is worth more than a certain yellow.
+                    if (drops && v > bestVal) {
+                        val chance = potChance(base, c, ang, speed, top, aimErr * 0.017453292f)
+                        // on a colour the player is in a break, and goes for it; on a red a poor chance is left alone
+                        v = v * chance - (1f - chance) * if (game.colourOn) 1f + prof.caution else 2f + prof.caution * 2f
+                    }
+                } else if (v >= 2f && level == 2 && !robust(base, c, ang, speed, top, max(0.0045f, prof.noiseDeg * 0.026f))) v -= 1.2f + prof.caution * 2f
                 if (v > bestVal) {
                     bestVal = v
                     pick = shot(c, ang, p, top, game.ballInHand)
@@ -135,12 +187,14 @@ object Ai {
             }
             // 2. Bank shots and combinations. Players with flair go looking for them; the rest
             //    take one only when nothing simpler is on.
-            if (!game.ballInHand && !cb.potted) {
+            // In snooker a double or a plant is taken when no plain pot is on, not for show.
+            if (!game.ballInHand && !cb.potted && (!snooker || !potFound)) {
                 val specials = ArrayList<Special>()
                 banks(base, cb.x, cb.y, legal, cue, specials)
-                combos(base, cb.x, cb.y, legal, cue, specials)
+                // in 9-ball the ball on may be played into any other, the 9 above all
+                combos(base, cb.x, cb.y, legal, cue, specials, if (game.nine) (1..9).filter { !base.balls[it].potted } else legal)
                 specials.sortByDescending { it.score }
-                val flairBonus = (prof.flair - 0.5f) * 1.0f
+                val flairBonus = if (snooker) (prof.flair - 0.5f) * 0.3f - 0.4f else (prof.flair - 0.5f) * 1.0f
                 val comboMan = prof.has(AiProfile.PERK_COMBO)
                 // A combination specialist always gets a look at the best combinations, whatever else is listed.
                 val tries = ArrayList(specials.take(2 + (prof.flair * 4f).toInt()))
@@ -151,7 +205,7 @@ object Ai {
                     val hard = combo && comboMan && prof.has(AiProfile.PERK_POWER)
                     val r = (if (hard) trySpecial(base, game, cue, sp, 1.45f) else null) ?: trySpecial(base, game, cue, sp, 1f) ?: continue
                     potFound = true
-                    val bonus = if (combo && comboMan) max(flairBonus, 0.45f) else flairBonus
+                    val bonus = if (combo && comboMan && !snooker) max(flairBonus, 0.45f) else flairBonus
                     if (r.second + bonus > bestVal) {
                         bestVal = r.second + bonus
                         pick = r.first
@@ -162,7 +216,8 @@ object Ai {
             }
             // 2b. Curve shots: a ball that would go but for another one on the cue ball's line to it.
             //     The specialist looks for one every time; anyone else only when no other pot is on.
-            if (level == 2 && !game.ballInHand && !cb.potted && (prof.has(AiProfile.PERK_CURVE) || !potFound)) {
+            //     Not in snooker, where nobody pots with a swerve.
+            if (!snooker && level == 2 && !game.ballInHand && !cb.potted && (prof.has(AiProfile.PERK_CURVE) || !potFound)) {
                 val r = curve(base, game, cue, legal)
                 if (r != null) {
                     potFound = true
@@ -179,21 +234,38 @@ object Ai {
             //    A player with a pot on always goes for it: turning down a makeable ball to roll the cue
             //    ball somewhere safe looks like missing on purpose. Only the safety specialists do that,
             //    and only when the pot is a poor one.
-            if (bestVal < 1f && (!potFound || prof.has(AiProfile.PERK_SAFE) && bestVal < -0.5f)) {
+            //    In snooker playing safe is half the game: a poor pot is turned down for a safety.
+            if (bestVal < 1f && (snooker || !potFound || prof.has(AiProfile.PERK_SAFE) && bestVal < -0.5f)) {
                 if (game.ballInHand && cb.potted) game.placeCueDefault(base)
                 val n = 64
                 val off = rng.nextFloat()
-                for (k in 0 until n) for (p in floatArrayOf(0.22f, 0.36f, 0.6f)) {
-                    val ang = (k + off) * 6.2831855f / n
+                // a snooker safety is played softly: thin off the ball on and back up the table
+                val paces = if (snooker) floatArrayOf(0.14f, 0.22f, 0.32f, 0.44f) else floatArrayOf(0.22f, 0.36f, 0.6f)
+                // In snooker a ball that can be hit directly is hit directly: coming off a cushion first is
+                // only for getting out of a snooker, so all round the clock is tried only when none can.
+                val miss = aimErr * 2f * 0.017453292f
+                val direct = if (snooker && game.touching(base).none { it in legal }) directLines(base, cb.x, cb.y, legal, miss) else emptyList() // resting against one, the cue ball is only played away from it
+                fun attempt(ang: Float, p: Float): Float {
                     val sim = simulate(base, cb.x, cb.y, ang, p * cue.maxSpeed(), 0f)
-                    val v = evaluate(base, sim, game, -1, -1)
+                    var v = evaluate(base, sim, game, -1, -1)
+                    if (snooker) {
+                        // a ball that drops off a safety is a fluke: nobody plays for it
+                        if (v >= 1f) return -100f
+                        v -= exposed(sim, game)
+                    }
                     if (v > bestVal) {
                         bestVal = v
                         pick = AiShot(ang, p, 0f, 0f, game.ballInHand, cb.x, cb.y, firstEightPocket(sim))
                         kind = 0
                         potCand = null
                     }
+                    return v
                 }
+                if (direct.isNotEmpty()) {
+                    // every line at a middling pace, then the most promising ones softer and firmer
+                    val rated = direct.map { it to attempt(it, 0.32f) }.sortedByDescending { it.second }
+                    for ((ang, _) in rated.take(8)) for (p in paces) if (p != 0.32f) attempt(ang, p)
+                } else for (k in 0 until n) for (p in paces) attempt((k + off) * 6.2831855f / n, p)
             }
             // A strong player aims for the middle of the pocket, not just somewhere that goes in.
             val pc = potCand
@@ -206,7 +278,10 @@ object Ai {
 
         var s = pick!!
         // The error is capped at two standard deviations, so a miss is a near miss and never a wild one.
-        val noise = gaussian(rng).coerceIn(-2f, 2f) * prof.noiseDeg * 0.017453292f
+        // on for a maximum the nerves tell: each red and black down adds to the error, so most attempts
+        // break down somewhere along the way, as they do in the real game
+        val nerves = if (chasing.get()) 1f + (1..15).count { base.balls[it].potted } * 0.12f else 1f
+        val noise = gaussian(rng).coerceIn(-2f, 2f) * aimErr * nerves * 0.017453292f
         var slipped = false
         if (slips && kind > 0 && rng.nextFloat() < SLIP[kind]) {
             val t = slip(base, cue, s, rng)
@@ -216,7 +291,7 @@ object Ai {
             }
         }
         if (touch && !slipped) s = touched(base, cue, prof, s, s.angle + noise, rng)
-        return AiShot(s.angle + noise, s.speedFrac, s.side, s.top, s.place, s.cueX, s.cueY, s.pocket, s.elev, slipped)
+        return AiShot(s.angle + noise, s.speedFrac, s.side, s.top, s.place, s.cueX, s.cueY, s.pocket, s.elev, slipped, bestVal)
     }
 
     /**
@@ -249,9 +324,9 @@ object Ai {
             val sim = simulate(base, cx, cy, angle, p * cue.maxSpeed(), top, side, s.elev)
             if (sim.log.firstHit != clean.log.firstHit) continue
             if (sim.balls[0].potted && !clean.balls[0].potted) continue
-            if ((1..15).any { clean.balls[it].potted && !sim.balls[it].potted }) continue
+            if ((1 until BALLS).any { clean.balls[it].potted && !sim.balls[it].potted }) continue
             // nothing extra may drop either: an 8-ball or one of the other player's going in is not a matter of touch
-            if ((1..15).any { sim.balls[it].potted && !clean.balls[it].potted }) continue
+            if ((1 until BALLS).any { sim.balls[it].potted && !clean.balls[it].potted }) continue
             return AiShot(s.angle, p, side, top, s.place, s.cueX, s.cueY, s.pocket, s.elev)
         }
         return s
@@ -270,7 +345,7 @@ object Ai {
         val cy = if (s.place) s.cueY else base.balls[0].y
         val speed = s.speedFrac * cue.maxSpeed()
         val clean = simulate(base, cx, cy, s.angle, speed, s.top, s.side, s.elev)
-        val made = (1..15).filter { !base.balls[it].potted && clean.balls[it].potted }
+        val made = (1 until BALLS).filter { !base.balls[it].potted && clean.balls[it].potted }
         if (made.isEmpty()) return null
         var way = rng.nextInt(3)
         if (way == 2 && s.side == 0f && s.top == 0f) way = 0
@@ -320,7 +395,7 @@ object Ai {
     private fun centre(base: World, cx: Float, cy: Float, ball: Int, pocket: Int, s: AiShot, speed: Float, top: Float, minSteps: Int): AiShot? {
         val step = 0.0012f
         fun pots(k: Int): Boolean {
-            val sim = simulate(base, cx, cy, s.angle + k * step, speed, top)
+            val sim = simulate(base, cx, cy, s.angle + k * step, speed, top, s.side)
             return sim.balls[ball].potted && sim.balls[ball].pocket == pocket && !sim.balls[0].potted
         }
         var lo = 0
@@ -339,6 +414,20 @@ object Ai {
             if (!sim.balls[c.ball].potted || sim.balls[0].potted) return false
         }
         return true
+    }
+
+    /** The chance, 0 to 1, that the pot is made with an aiming error of [sigma] radians: tried a little and well off, either side. */
+    private fun potChance(base: World, c: Cand, ang: Float, speed: Float, top: Float, sigma: Float): Float {
+        fun goes(d: Float): Boolean {
+            val sim = simulate(base, c.cx, c.cy, ang + d, speed, top)
+            return sim.balls[c.ball].potted && !sim.balls[0].potted
+        }
+        var chance = 0.3f
+        for (side in floatArrayOf(-1f, 1f)) if (goes(0.7f * sigma * side)) {
+            chance += 0.22f
+            if (goes(1.5f * sigma * side)) chance += 0.13f
+        }
+        return chance
     }
 
     /** One-cushion banks: aim the object ball at the pocket's mirror image in a rail. */
@@ -398,8 +487,8 @@ object Ai {
     }
 
     /** Two-ball combinations: drive one ball into another that sits in front of a pocket. */
-    private fun combos(w: World, cueX: Float, cueY: Float, targets: List<Int>, cue: CueConfig, out: ArrayList<Special>) {
-        for (ai in targets) for (ti in targets) for (pi in 0 until 6) {
+    private fun combos(w: World, cueX: Float, cueY: Float, targets: List<Int>, cue: CueConfig, out: ArrayList<Special>, into: List<Int> = targets) {
+        for (ai in targets) for (ti in into) for (pi in 0 until 6) {
             if (ai == ti) continue
             val a = w.balls[ai]
             val tb = w.balls[ti]
@@ -567,6 +656,194 @@ object Ai {
         return best
     }
 
+    // ---- snooker, thought through ----
+
+    /** A shot being weighed by [lookAhead]: [ev] is what it is worth in points, [worth] as in [AiShot]. */
+    private class Plan(val s: AiShot, val ball: Int, val pocket: Int, val kind: Int, var ev: Float, val cand: Cand?, var worth: Float = 0f)
+
+    /**
+     * How the strongest players choose a snooker shot. Every pot that is on is played out at several
+     * paces and spins; the likeliest lines again with side and finer spins. The best of those, and the
+     * best safeties when no pot stands out, are then each played several times over with the small
+     * errors this player makes, and what is left every time is weighed: the next pot if the ball went,
+     * the other player's chance if it did not. The shot worth most on average is taken.
+     */
+    private fun lookAhead(base: World, game: EightBall, cue: CueConfig, prof: AiProfile, legal: List<Int>, cands: List<Cand>, sigma: Float): Plan? {
+        val arm = 1f + (prof.powerMul - 1f) * 0.25f
+        val mo = cue.maxOffset()
+        val lose = 5f + prof.caution * 5f
+        val plans = ArrayList<Plan>()
+        // a slow phone looks at fewer shots, and never thinks its way through the shot clock
+        val t0 = System.nanoTime()
+        fun late(seconds: Float) = System.nanoTime() - t0 > seconds * 1e9f
+        fun tryPot(c: Cand, pm: Float, tf: Float, sf: Float): Plan? {
+            if (late(3f)) return null
+            val p = (pace(c, cue) * pm * arm).coerceIn(0.1f, 1f)
+            val speed = p * cue.maxSpeed()
+            val ang = refine(base, c, speed, tf * mo, sf * mo)
+            val sim = simulate(base, c.cx, c.cy, ang, speed, tf * mo, sf * mo)
+            if (!sim.balls[c.ball].potted || sim.balls[c.ball].pocket != c.pocket || sim.balls[0].potted) return null
+            val chance = makes(base, c, sigma)
+            // a plain, unhurried shot is preferred when there is nothing in it
+            val fuss = 0.15f * abs(tf) + 0.4f * abs(sf) + 0.8f * (pm - PACES[0])
+            val ev = chance * outcome(base, sim, game, sigma, lose, false) - (1f - chance) * lose - fuss
+            return Plan(AiShot(ang, p, sf * mo, tf * mo, game.ballInHand, c.cx, c.cy, c.pocket), c.ball, c.pocket, 0, ev, c)
+        }
+        val likely = cands.sortedByDescending { c ->
+            val m = makes(base, c, sigma)
+            m * ((if (c.ball >= 16 && !game.freeBall) c.ball - 14f else 1f) + RUN) - (1f - m) * lose
+        }.take(7)
+        val jobs = ArrayList<() -> Plan?>()
+        for (c in likely) for (pm in PACES) for (tf in floatArrayOf(0f, 0.7f, -0.7f)) jobs += { tryPot(c, pm, tf, 0f) }
+        plans += together(jobs).filterNotNull()
+        jobs.clear()
+        // the lines that promise most, looked at more closely
+        val lines = plans.sortedByDescending { it.ev }.mapNotNull { it.cand }.distinct().take(3)
+        for (c in lines) for (pm in PACES) {
+            jobs += { tryPot(c, pm, 0.35f, 0f) }
+            jobs += { tryPot(c, pm, -0.35f, 0f) }
+            for (sf in floatArrayOf(-0.45f, 0.45f)) for (tf in floatArrayOf(0f, 0.45f, -0.45f)) jobs += { tryPot(c, pm, tf, sf) }
+        }
+        plans += together(jobs).filterNotNull()
+        val finals = plans.sortedByDescending { it.ev }.take(8).mapIndexed { k, pl -> {
+            val c = pl.cand!!
+            if (k > 0 && late(4.5f)) null else {
+            val s = centre(base, c.cx, c.cy, c.ball, c.pocket, pl.s, pl.s.speedFrac * cue.maxSpeed(), pl.s.top, 0) ?: pl.s
+            Plan(s, c.ball, c.pocket, 0, average(base, game, cue, prof, s, sigma, lose, false), c, 2f)
+            }
+        } }
+        var best: Plan? = together(finals).filterNotNull().maxByOrNull { it.ev }
+        if (best != null && best.ev > 1.5f) return best
+        // no pot that stands out: the safeties, judged the same way
+        if (game.ballInHand && base.balls[0].potted) return best
+        val cb = base.balls[0]
+        if (game.touching(base).any { it in legal }) return best
+        val safe = ArrayList<Plan>()
+        fun trySafe(ang: Float, p: Float): Plan {
+            val sim = simulate(base, cb.x, cb.y, ang, p * cue.maxSpeed(), 0f)
+            val s = AiShot(ang, p, 0f, 0f, game.ballInHand, cb.x, cb.y, 0)
+            return Plan(s, -1, -1, 0, outcome(base, sim, game, sigma, lose, true), null, evaluate(base, sim, game, -1, -1))
+        }
+        jobs.clear()
+        for (ang in directLines(base, cb.x, cb.y, legal, sigma * 2f)) for (p in SAFE_PACES) jobs += { trySafe(ang, p) }
+        safe += together(jobs).filterNotNull()
+        if (safe.isEmpty()) {
+            // Snookered: a way round off the cushions is looked for in every direction, then closely either
+            // side of the ones that came off, so that the middle of a wide one is found.
+            val step = 6.2831855f / 120
+            for (k in 0 until 120) for (p in ESCAPE_PACES) jobs += { if (late(3.5f)) null else trySafe(k * step, p) }
+            safe += together(jobs).filterNotNull()
+            jobs.clear()
+            for (pl in safe.sortedByDescending { it.ev }.take(8)) for (d in floatArrayOf(-0.5f, -0.25f, 0.25f, 0.5f)) jobs += { if (late(4.5f)) null else trySafe(pl.s.angle + d * step, pl.s.speedFrac) }
+            safe += together(jobs).filterNotNull()
+        }
+        jobs.clear()
+        safe.sortedByDescending { it.ev }.take(14).forEachIndexed { k, pl ->
+            jobs += {
+                if (k > 0 && late(6f)) null else {
+                    pl.ev = average(base, game, cue, prof, pl.s, sigma, lose, true)
+                    pl.worth = min(pl.worth, 0.9f)
+                    pl
+                }
+            }
+        }
+        for (pl in together(jobs)) if (pl != null && (best == null || pl.ev > best.ev)) best = pl
+        return best
+    }
+
+    /** Threads for [lookAhead], leaving some of the phone's cores to the screen. */
+    private val minds = min(4, Runtime.getRuntime().availableProcessors() - 2)
+    private val pool by lazy {
+        java.util.concurrent.Executors.newFixedThreadPool(minds) { r -> Thread(r, "think").also { it.isDaemon = true } }
+    }
+
+    /** Does the [jobs] side by side and returns what they gave, in their order, so the choice is the same as if they were done one by one. */
+    private fun together(jobs: List<() -> Plan?>): List<Plan?> {
+        if (minds < 2 || jobs.size < 2) return jobs.map { it() }
+        val max = chasing.get()
+        return pool.invokeAll(jobs.map { job -> java.util.concurrent.Callable { chasing.set(max); job() } }).map { it.get() }
+    }
+
+    private val PACES = floatArrayOf(1.05f, 1.2f, 1.42f)
+
+    /** The pace that rolls a ball in, as a share of the cue's top speed: it loses two sevenths of its speed before it rolls. */
+    private fun pace(c: Cand, cue: CueConfig): Float {
+        val a = Phys.muRoll * Phys.G
+        val ball = sqrt(2f * a * c.d2 + 0.16f) * 1.4f
+        val hit = ball / c.cos / ((1f + Phys.E_BALL) * 0.5f)
+        return sqrt(hit * hit + 2f * a * c.d1 * 2.2f) / cue.maxSpeed()
+    }
+    private val ESCAPE_PACES = floatArrayOf(0.25f, 0.4f, 0.6f)
+    private val SAFE_PACES = floatArrayOf(0.14f, 0.2f, 0.27f, 0.35f, 0.45f)
+
+    /** What a break is worth beyond the ball being played, in points, to a player who runs them. */
+    private const val RUN = 9f
+
+    /** Where eight equal shares of a player's errors fall, in standard deviations: for the aim, the pace and the spin. */
+    private val OFF_AIM = floatArrayOf(-1.53f, -0.89f, -0.49f, -0.16f, 0.16f, 0.49f, 0.89f, 1.53f)
+    private val OFF_PACE = floatArrayOf(0.49f, -1.2f, 1.2f, -0.16f, 0.89f, -0.49f, 0.16f, -0.89f)
+    private val OFF_SPIN = floatArrayOf(-0.5f, 0.5f, 0.9f, -0.9f, 0.2f, 1.1f, -1.1f, -0.2f)
+
+    /** What the shot [s] is worth when it is played as this player really plays it: the mean over a spread of small errors. */
+    private fun average(base: World, game: EightBall, cue: CueConfig, prof: AiProfile, s: AiShot, sigma: Float, lose: Float, safety: Boolean): Float {
+        // the same touch as in [touched]
+        val k = ((prof.noiseDeg - 0.1f) / 0.65f).coerceIn(0f, 1f)
+        val sv = 0.02f + 0.04f * k
+        val ss = 0.05f + 0.07f * k
+        var sum = 0f
+        for (i in OFF_AIM.indices) {
+            val top = s.top + (abs(s.top) * ss + 0.012f * cue.maxOffset()) * OFF_SPIN[i]
+            val sim = simulate(base, s.cueX, s.cueY, s.angle + OFF_AIM[i] * sigma, s.speedFrac * (1f + OFF_PACE[i] * sv) * cue.maxSpeed(), top, s.side)
+            sum += outcome(base, sim, game, sigma, lose, safety)
+        }
+        return sum / OFF_AIM.size
+    }
+
+    /** What a played-out shot leaves the shooter with, in points: what it scored or cost, and who is on what next. */
+    private fun outcome(base: World, sim: World, game: EightBall, sigma: Float, lose: Float, safety: Boolean): Float {
+        val j = game.judge(base, sim)
+        if (j[1] > 0) return -j[1] - if (sim.balls[0].potted) 5f else max(0f, chances(sim, game.onNext(sim), sigma, lose, false))
+        if (j[0] == 0) return -chances(sim, game.onNext(sim), sigma, lose, false)
+        // a ball that drops off a safety is a fluke: nobody plays for it
+        if (safety) return 0f
+        val max = chasing.get()
+        val spoiled = max && game.colourOn && sim.log.potted.any { it in 16..20 }
+        val redDown = !game.colourOn && game.redsLeft(base) > 0
+        val on = if (redDown) (if (max) listOf(21) else (16..21).filter { !sim.balls[it].potted }) else game.onNext(sim)
+        return j[0] + chances(sim, on, sigma, lose, redDown) - if (spoiled) 12f else 0f
+    }
+
+    /** What the table is worth to a player about to shoot at one of [on]: their best pot, a second one to fall back on, or a safety. */
+    private fun chances(w: World, on: List<Int>, sigma: Float, lose: Float, colour: Boolean): Float {
+        val cb = w.balls[0]
+        if (on.isEmpty()) return 0f
+        val list = ArrayList<Cand>()
+        collect(w, cb.x, cb.y, on, list, -1)
+        var a = -100f
+        var b = -100f
+        for (c in list) {
+            val m = makes(w, c, sigma)
+            val v = m * ((if (colour || c.ball >= 16) c.ball - 14f else 1f) + RUN) - (1f - m) * lose
+            if (v > a) { b = a; a = v } else if (v > b) b = v
+        }
+        // no pot worth going for: a safety, or worse if there is nothing on in sight
+        val rest = if (on.any { clear(w, cb.x, cb.y, w.balls[it].x, w.balls[it].y, it) }) -0.5f else -3.5f
+        return if (a <= rest) rest else a + 0.15f * max(0f, b)
+    }
+
+    /** The chance that a pot is made with an aiming error of [sigma] radians, from its distances and its angle. */
+    private fun makes(w: World, c: Cand, sigma: Float): Float {
+        val p = Table.pockets[c.pocket]
+        val b = w.balls[c.ball]
+        // a middle pocket closes up as the ball comes at it from along the cushion
+        val room = R * if (p.side) max(0.15f, 1.8f * abs(p.aimY - b.y) / max(1e-3f, c.d2) - 0.65f) else 1f
+        // the error grows over the way to the ball, and again, many times over, from there to the pocket
+        val off = sigma * c.d1 / (2f * R * c.cos) * c.d2
+        if (off < 1e-5f) return 0.99f
+        val x = room / (off * 1.4142f)
+        return min(0.99f, kotlin.math.tanh(1.2f * x))
+    }
+
     private fun shot(c: Cand, angle: Float, p: Float, top: Float, place: Boolean) =
         AiShot(angle, p, 0f, top, place, c.cx, c.cy, c.pocket)
 
@@ -574,7 +851,7 @@ object Ai {
      * Corrects the ghost-ball aim for throw: plays the hit, compares the direction the object ball
      * really leaves in with the line to the pocket, and re-aims by the difference.
      */
-    private fun refine(base: World, c: Cand, speed: Float, top: Float): Float {
+    private fun refine(base: World, c: Cand, speed: Float, top: Float, side: Float = 0f): Float {
         val b = base.balls[c.ball]
         val p = Table.pockets[c.pocket]
         val want = atan2(p.aimY - b.y, p.aimX - b.x)
@@ -586,7 +863,7 @@ object Ai {
             cue.potted = false
             cue.x = c.cx
             cue.y = c.cy
-            sim.strike(ang, speed, 0f, top)
+            sim.strike(ang, speed, side, top)
             var t = 0
             while (sim.log.firstHit < 0 && t++ < 900 && cue.active && !cue.potted) sim.step(Phys.TICK)
             if (sim.log.firstHit != c.ball) return ang
@@ -609,13 +886,130 @@ object Ai {
         return AiShot(ang, prof.breakPower, 0f, 0.15f, true, cx, cy, -1)
     }
 
+    /**
+     * The snooker break as it is really played: from one side of the D, a thin clip off a corner red
+     * of the pack's back row at a modest pace, so that only a few reds come away and the cue ball
+     * runs off the cushions back up the table to baulk. The clips are played out and the one that
+     * leaves the other player least, with the cue ball nearest baulk, is taken.
+     */
+    private fun snookerBreak(base: World, game: EightBall, cue: CueConfig, prof: AiProfile, rng: Random): AiShot {
+        val cy = Table.H / 2
+        // the back row of the pack is the reds furthest up the table; its two ends are the corners
+        val reds = (1..15).filter { !base.balls[it].potted }
+        if (reds.isEmpty()) return breakShot(base, prof, rng)
+        val backX = reds.maxOf { base.balls[it].x }
+        val row = reds.filter { base.balls[it].x > backX - R }
+        val corners = listOf(row.minBy { base.balls[it].y }, row.maxBy { base.balls[it].y })
+        val cx = Table.HEAD_X - 0.01f
+        // the player's own error on the clip, for judging how a break holds up when it is slightly off
+        // the break is the shot a player has practised most: a top player's is grooved
+        val sigma = 0.0008f * (3 - prof.depth)
+        val tried = ArrayList<Pair<AiShot, Float>>()
+        // From either side of the D, two spots each: the cue ball takes the outside edge of the corner red on
+        // its own side, off the top cushion and round the side cushion, back down to baulk.
+        for (side in floatArrayOf(-1f, 1f)) for (spot in floatArrayOf(0.6f, 0.85f)) for (f in floatArrayOf(0.76f, 0.82f, 0.88f, 0.94f)) {
+            val y0 = cy + side * Table.D_R * spot
+            if (!game.canPlace(base, cx, y0)) continue
+            val cueY = y0
+            val t = if (side < 0) corners[0] else corners[1]
+            val sign = side
+            val b = base.balls[t]
+            val dx = b.x - cx
+            val dy = b.y - cueY
+            val d = sqrt(dx * dx + dy * dy)
+            // a line passing f x (2R) from the red's centre: the cue ball takes the thinnest of edges off it
+            val ang = atan2(dy, dx) + sign * asinSafe(f * 2f * R / d)
+            for (pace in floatArrayOf(0.4f, 0.47f, 0.54f, 0.62f, 0.7f)) for (sp in floatArrayOf(0f, 0.4f, 0.8f)) {
+                // side that helps the cue ball round the far cushions
+                val sideSpin = -sign * sp * cue.maxOffset()
+                val sim = simulate(base, cx, cueY, ang, pace * cue.maxSpeed(), 0f, sideSpin)
+                if (sim.log.firstHit !in 1..15) continue
+                tried += AiShot(ang, pace, sideSpin, 0f, true, cx, cueY, -1) to breakValue(base, sim, game)
+            }
+        }
+        // The best few are played again slightly off, as the player's arm will really deliver them, and
+        // the one that leaves the least on average is taken: a break that only works when perfect is no good.
+        var best: AiShot? = null
+        var bestV = -100f
+        for ((sh, v0) in tried.sortedByDescending { it.second }.take(12)) {
+            var sum = v0
+            for (k in BREAK_OFF) {
+                val sim = simulate(base, sh.cueX, sh.cueY, sh.angle + k * sigma, sh.speedFrac * cue.maxSpeed(), 0f, sh.side)
+                sum += if (sim.log.firstHit !in 1..15) -5f else breakValue(base, sim, game)
+            }
+            val mean = sum / (BREAK_OFF.size + 1)
+            if (mean > bestV) { bestV = mean; best = sh }
+        }
+        val s = best ?: return AiShot(atan2(base.balls[corners[0]].y - cy, base.balls[corners[0]].x - cx), 0.45f, 0f, 0f, true, cx, cy, -1)
+        // a thin clip over three metres: the smallest error changes where the cue ball comes to rest,
+        // so the snooker is often only half on, or missed
+        val err = gaussian(rng).coerceIn(-2f, 2f) * sigma
+        return AiShot(s.angle + err, s.speedFrac, s.side, s.top, true, s.cueX, s.cueY, -1)
+    }
+
+    /** How far off, in the player's own error, a break is tried again to see that it still works. */
+    private val BREAK_OFF = floatArrayOf(-1.8f, -1.1f, -0.5f, 0.5f, 1.1f, 1.8f)
+
+    private fun asinSafe(x: Float): Float = kotlin.math.asin(x.coerceIn(-1f, 1f).toDouble()).toFloat()
+
+    /** The lines that strike a ball in [legal] with nothing in the way, from nearly full to thin, for the nearest five. [miss] is the player's largest aiming error. */
+    private fun directLines(w: World, cx: Float, cy: Float, legal: List<Int>, miss: Float): List<Float> {
+        val out = ArrayList<Float>()
+        var balls = 0
+        for (id in legal.sortedBy { hypot(w.balls[it].x - cx, w.balls[it].y - cy) }) {
+            val b = w.balls[id]
+            val d = hypot(b.x - cx, b.y - cy)
+            if (d < 2f * R) continue
+            val to = atan2(b.y - cy, b.x - cx)
+            val before = out.size
+            for (f in SAFE_CUT) {
+                val off = asinSafe(f * 2f * R / d)
+                // where the cue ball is when it meets the ball
+                val run = d * cos(off) - 2f * R * sqrt(1f - f * f)
+                val gx = cx + cos(to + off) * run
+                val gy = cy + sin(to + off) * run
+                // beside a ball on the cushion there is no room: the cue ball would meet the cushion first
+                if (gx < R || gx > Table.W - R || gy < R || gy > Table.H - R) continue
+                // too thin for this player to be sure of hitting from here
+                if ((1f - abs(f)) * 2f * R < d * miss) continue
+                if (clear(w, cx, cy, gx, gy, id)) out += to + off
+            }
+            if (out.size > before && ++balls == 5) break
+        }
+        return out
+    }
+
+    /** Players line up a snooker shot with more care: their aiming error there, as a share of the usual one. */
+    private const val SNOOKER_AIM = 0.5f
+
+    /** How far off centre a safety strikes the ball on, as a share of the widest contact. */
+    private val SAFE_CUT = floatArrayOf(-0.92f, -0.8f, -0.6f, -0.3f, 0.3f, 0.6f, 0.8f, 0.92f)
+
+    /** What a safety gives away: balls on in plain view, and the cue ball left close to one. 0 for a full snooker. */
+    private fun exposed(sim: World, game: EightBall): Float {
+        val cb = sim.balls[0]
+        if (cb.potted) return 0f
+        val on = game.onNext(sim)
+        var seen = 0
+        var near = 1.5f
+        for (i in on) {
+            val b = sim.balls[i]
+            if (!clear(sim, cb.x, cb.y, b.x, b.y, i)) continue
+            seen++
+            near = min(near, hypot(b.x - cb.x, b.y - cb.y))
+        }
+        return if (seen == 0) 0f else 0.1f + 0.3f * seen / on.size + 0.4f * (1f - near / 1.5f)
+    }
+
     /** Last resort: roll at the nearest legal ball. */
     private fun nearestBall(base: World, game: EightBall, legal: List<Int>): AiShot {
         val cb = base.balls[0]
         if (game.ballInHand && cb.potted) game.placeCueDefault(base)
         var near = -1
         var nd = Float.MAX_VALUE
-        for (i in legal) {
+        // in snooker, one that can be reached, if there is any, and at a gentle pace
+        val open = if (game.snooker) legal.filter { clear(base, cb.x, cb.y, base.balls[it].x, base.balls[it].y, it) } else legal
+        for (i in open.ifEmpty { legal }) {
             val b = base.balls[i]
             val d = (b.x - cb.x) * (b.x - cb.x) + (b.y - cb.y) * (b.y - cb.y)
             if (d < nd) {
@@ -625,7 +1019,7 @@ object Ai {
         }
         if (near < 0) return AiShot(0f, 0.4f, 0f, 0f, game.ballInHand, cb.x, cb.y, -1)
         val b = base.balls[near]
-        return AiShot(atan2(b.y - cb.y, b.x - cb.x), 0.5f, 0f, 0f, game.ballInHand, cb.x, cb.y, 0)
+        return AiShot(atan2(b.y - cb.y, b.x - cb.x), if (game.snooker) 0.28f else 0.5f, 0f, 0f, game.ballInHand, cb.x, cb.y, 0)
     }
 
     private fun firstEightPocket(sim: World): Int = if (sim.balls[8].potted) sim.balls[8].pocket else 0
@@ -636,8 +1030,10 @@ object Ai {
             if (onlyPocket >= 0 && pi != onlyPocket) continue
             val b = w.balls[bi]
             val p = Table.pockets[pi]
-            var ox = p.aimX - b.x
-            var oy = p.aimY - b.y
+            // a ball already in the mouth of the pocket is aimed at the hole itself
+            val hanging = Table.snooker && hypot(p.hx - b.x, p.hy - b.y) < p.hr + 1.5f * R
+            var ox = (if (hanging) p.hx else p.aimX) - b.x
+            var oy = (if (hanging) p.hy else p.aimY) - b.y
             val d2 = sqrt(ox * ox + oy * oy)
             if (d2 < 1e-4f) continue
             ox /= d2
@@ -655,7 +1051,7 @@ object Ai {
             val cs = dx * ox + dy * oy
             if (cs < 0.3f) continue
             if (!clear(w, cueX, cueY, gx, gy, bi)) continue
-            if (!clear(w, b.x, b.y, p.aimX, p.aimY, bi)) continue
+            if (!hanging && !clear(w, b.x, b.y, p.aimX, p.aimY, bi)) continue
             val score = cs * cs / (0.25f + d1 * d2) * (if (p.side) abs(oy) else 1f)
             out += Cand(bi, pi, cueX, cueY, atan2(dy, dx), score, d1, d2, cs)
         }
@@ -667,7 +1063,7 @@ object Ai {
         val ey = y2 - y1
         val len2 = ex * ex + ey * ey
         val lim = 2f * R * 0.99f
-        for (i in 1 until 16) {
+        for (i in 1 until BALLS) {
             if (i == ignore) continue
             val b = w.balls[i]
             if (b.potted) continue
@@ -680,9 +1076,10 @@ object Ai {
     }
 
     /** Speed, as a fraction of the cue's maximum, that carries the object ball to the pocket with some pace to spare. */
-    private fun estimate(c: Cand, cue: CueConfig): Float {
+    private fun estimate(c: Cand, cue: CueConfig, snooker: Boolean = false): Float {
         val a = Phys.muRoll * Phys.G
-        val vOb = sqrt(2f * a * c.d2) * 1.25f + 0.9f
+        // in snooker the ball is rolled in, just reaching the pocket with a little to spare
+        val vOb = if (snooker) sqrt(2f * a * c.d2) * 1.12f + 0.3f else sqrt(2f * a * c.d2) * 1.25f + 0.9f
         val vCue = vOb / c.cos / ((1f + Phys.E_BALL) * 0.5f)
         val v = sqrt(vCue * vCue + 2f * a * c.d1 * 2.2f)
         return v / cue.maxSpeed()
@@ -707,18 +1104,23 @@ object Ai {
     /** Scores a played-out shot from the shooter's side; fouls are negative, pots positive. */
     private fun evaluate(base: World, sim: World, game: EightBall, target: Int, pocket: Int): Float {
         val log = sim.log
-        val onEight = game.onEight(base)
-        val eightIn = 8 in log.potted
-        if (eightIn && !onEight) return -10f
-        if (sim.balls[0].potted) return if (eightIn) -10f else -5f
-        if (log.firstHit < 0 || !game.isLegalTarget(base, log.firstHit)) return if (eightIn) -10f else -4f
+        if (game.snooker) return evaluateSnooker(base, sim, game, target, pocket)
+        val nine = game.nine
+        // in 8-ball the 8 down early or on a foul loses; in 9-ball the 9 on a foul only comes back up
+        val eightIn = !nine && 8 in log.potted
+        val nineIn = nine && 9 in log.potted
+        if (eightIn && !game.onEight(base)) return -10f
+        if (sim.balls[0].potted) return if (eightIn) -10f else if (nineIn) -6f else -5f
+        if (log.firstHit < 0 || !game.isLegalTarget(base, log.firstHit)) return if (eightIn) -10f else if (nineIn) -5f else -4f
+        if (nineIn) return 10f
         if (eightIn) return if (!game.callPocket || pocket < 0 || sim.balls[8].pocket == pocket) 10f else -10f
-        val own = log.potted.filter { it != 0 && game.isLegalTarget(base, it) }
+        // in 9-ball anything that drops off a good hit is the shooter's own
+        val own = log.potted.filter { it != 0 && (nine || game.isLegalTarget(base, it)) }
         if (own.isEmpty()) {
             if (!log.railAfterContact && log.potted.isEmpty()) return -3f
             // A legal miss is a safety: the less the other player is left to shoot at, the better.
             val og = game.groups[1 - game.current]
-            var theirs = (1..15).filter { !sim.balls[it].potted && (if (og == null) it != 8 else game.groupOf(it) == og) }
+            var theirs = if (nine) listOf(game.lowest(sim)).filter { it > 0 } else (1..15).filter { !sim.balls[it].potted && (if (og == null) it != 8 else game.groupOf(it) == og) }
             if (theirs.isEmpty()) theirs = listOf(8)
             val reply = ArrayList<Cand>()
             collect(sim, sim.balls[0].x, sim.balls[0].y, theirs, reply, -1)
@@ -730,12 +1132,119 @@ object Ai {
         if (target >= 0 && sim.balls[target].potted && sim.balls[target].pocket == pocket) v += 0.5f
         // Position: how good is the best next shot from where the cue ball stopped?
         val g = game.groups[game.current] ?: game.groupOf(own[0])
-        val left = (1..15).filter { !sim.balls[it].potted && game.groupOf(it) == g }
+        val left = if (nine) listOf(game.lowest(sim)).filter { it > 0 } else (1..15).filter { !sim.balls[it].potted && game.groupOf(it) == g }
         val next = ArrayList<Cand>()
         collect(sim, sim.balls[0].x, sim.balls[0].y, left.ifEmpty { listOf(8) }, next, -1)
         var bestNext = 0f
         for (n in next) if (n.score > bestNext) bestNext = n.score
         return v + min(1.5f, bestNext * 0.4f)
+    }
+
+    /** Snooker: points scored count, a foul costs its penalty, and the cue ball should finish on the next ball. */
+    private fun evaluateSnooker(base: World, sim: World, game: EightBall, target: Int, pocket: Int): Float {
+        val (pts, pen) = game.judge(base, sim).let { it[0] to it[1] }
+        if (pen > 0) return -3f - pen * 0.35f
+        val cb = sim.balls[0]
+        if (pts == 0) {
+            // a safety: the less the other player can see of what they are on, the better
+            val reply = ArrayList<Cand>()
+            collect(sim, cb.x, cb.y, game.onNext(sim), reply, -1)
+            var bestReply = 0f
+            for (r in reply) if (r.score > bestReply) bestReply = r.score
+            return -0.5f - min(1f, bestReply * 0.3f)
+        }
+        // the points count: a black is worth a good deal more than a yellow
+        var v = 2f + pts * if (game.colourOn) 0.6f else 0.25f
+        val max = chasing.get()
+        // on for a 147, a colour other than the black ends it
+        if (max && game.colourOn && sim.log.potted.any { it in 16..20 }) v -= 3f
+        if (target >= 0 && sim.balls[target].potted && sim.balls[target].pocket == pocket) v += 0.3f
+        // what is on next for the same player: a colour after a red, then a red (or the next colour)
+        // a red, or a free ball in its place
+        val redDown = !game.colourOn && game.redsLeft(base) > 0
+        val nextOn = if (redDown) (16..21).filter { !sim.balls[it].potted } else game.onNext(sim)
+        val next = ArrayList<Cand>()
+        collect(sim, cb.x, cb.y, nextOn, next, -1)
+        var bestNext = 0f
+        for (n in next) {
+            // after a red, position on the black is what a break is built on, then the pink
+            val worth = if (redDown && n.ball >= 16) (if (max) MAX_WORTH else COLOUR_WORTH)[n.ball - 16] else 1f
+            if (n.score * worth > bestNext) bestNext = n.score * worth
+        }
+        return v + min(2f, bestNext * 0.4f)
+    }
+
+    /**
+     * Whether a 147 is on and the player is going for it: a top player whose visit opened the frame
+     * and has taken the black with every red so far, with at least two reds and blacks behind them,
+     * so that they are confident. While it holds only the black is taken after a red, and each red is
+     * played for position on it; once the black is not on, the maximum is gone.
+     */
+    private fun goingForMaximum(base: World, game: EightBall, prof: AiProfile): Boolean {
+        if (!game.snooker || prof.depth < 2 || prof.noiseDeg > 0.2f) return false
+        val me = game.current.coerceIn(0, 1)
+        if (game.scores[me] != game.breakPts || game.scores[1 - me] != 0) return false
+        val redsDown = (1..15).count { base.balls[it].potted }
+        if (redsDown >= 15 && !game.colourOn) return false
+        // reds and blacks only: 8 a pair, the last red still waiting for its black when a colour is on
+        val want = if (game.colourOn) redsDown * 8 - 7 else redsDown * 8
+        return game.breakPts == want && redsDown >= 2 && !base.balls[21].potted
+    }
+
+    /** Set by [think] for the shot being worked out: the player is on for a maximum. */
+    private val chasing = ThreadLocal.withInitial { false }
+
+    /** What position on each colour is worth after a red, yellow to black. */
+    private val COLOUR_WORTH = floatArrayOf(0.55f, 0.6f, 0.7f, 0.9f, 1.3f, 1.7f)
+
+    /** ...and while a maximum is on: the black, or nothing much. */
+    private val MAX_WORTH = floatArrayOf(0.2f, 0.2f, 0.2f, 0.3f, 0.5f, 2.6f)
+
+    /**
+     * What a snooker break leaves. A foul costs; otherwise the cue ball back on the baulk cushion is the
+     * aim, with the pack kept tight and the other player left only a long red, or none at all; tucked in
+     * behind a baulk colour is the bonus on top.
+     */
+    private fun breakValue(base: World, sim: World, game: EightBall): Float {
+        val (pts, pen) = game.judge(base, sim).let { it[0] to it[1] }
+        if (pen > 0) return -4f - pen * 0.35f
+        val cb = sim.balls[0]
+        val reply = ArrayList<Cand>()
+        collect(sim, cb.x, cb.y, (1..15).filter { !sim.balls[it].potted }, reply, -1)
+        var easiest = 0f
+        for (r in reply) if (r.score > easiest) easiest = r.score
+        // the baulk cushion is worth most; past the baulk line the cue ball is out in the open
+        val home = (1f - cb.x / Table.HEAD_X).coerceIn(-1.5f, 1f) * 2f
+        // a red or two always comes off the pack; more than that and the other player has a free choice
+        var loose = 0
+        for (i in 1..15) {
+            val a = base.balls[i]
+            val b = sim.balls[i]
+            if (!a.potted && !b.potted && hypot(b.x - a.x, b.y - a.y) > 4f * R) loose++
+        }
+        // a red down on the break is a turn at the table, but the reply is what matters if it is missed
+        return (if (pts > 0) 0.8f else 0f) + home - max(0, loose - 2) * 0.3f - min(3f, easiest) * 1.3f + snookered(sim) * 0.5f
+    }
+
+    /**
+     * How well a break shot snookers the other player: the fewer reds the cue ball can see where it
+     * stopped, the better, best of all tucked in behind the yellow, brown or green near baulk.
+     */
+    private fun snookered(sim: World): Float {
+        val cb = sim.balls[0]
+        if (cb.potted) return 0f
+        val reds = (1..15).filter { !sim.balls[it].potted }
+        if (reds.isEmpty()) return 0f
+        val seen = reds.count { clear(sim, cb.x, cb.y, sim.balls[it].x, sim.balls[it].y, it) }
+        var v = if (seen == 0) 2.2f else (1f - seen.toFloat() / reds.size) * 1.2f
+        // behind a baulk colour: close to it, on the baulk-cushion side
+        for (id in 16..18) {
+            val b = sim.balls[id]
+            if (b.potted) continue
+            val d = hypot(b.x - cb.x, b.y - cb.y)
+            if (cb.x < b.x && d < 0.16f) { v += 0.6f * (1f - d / 0.16f); break }
+        }
+        return v
     }
 
     private fun gaussian(rng: Random): Float {

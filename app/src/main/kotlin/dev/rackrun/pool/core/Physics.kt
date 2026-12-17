@@ -1,13 +1,31 @@
 package dev.rackrun.pool.core
 
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
 import kotlin.math.sqrt
+
 import kotlin.random.Random
 
-private const val R = Table.R
-private const val D2 = 4f * R * R
+// StrictMath, not Math: two phones playing over a link must work a shot out to the same bits,
+// and only StrictMath's sine and cosine are the same on every phone and Android version.
+private fun cos(x: Float): Float = StrictMath.cos(x.toDouble()).toFloat()
+private fun sin(x: Float): Float = StrictMath.sin(x.toDouble()).toFloat()
+
+private val R: Float get() = Table.R
+
+/**
+ * Balls in every world: the cue ball, then 1 to 15, then snooker's six colours (16 yellow to 21
+ * black). A game leaves the ones it does not use off the table, potted with pocket -2.
+ */
+const val BALLS = 22
+
+/** Takes ball [b] out of the game: off the table and never counted as potted into a pocket. */
+fun putAway(b: Ball) {
+    b.stop()
+    b.potted = true
+    b.pocket = -2
+    b.potTime = -100f
+}
+private val D2: Float get() = 4f * R * R
 
 object Phys {
     const val TICK = 1f / 240f
@@ -20,7 +38,7 @@ object Phys {
 
     /** Friction between two balls: gives throw and passes sidespin from one ball to the next. */
     const val MU_BALL = 0.06f
-    const val MAX_MOVE = 0.25f * R
+    val MAX_MOVE: Float get() = 0.25f * R
 
     /**
      * How the cloth plays, from -1 to 1. Below zero it grips: the balls roll less far, and spin
@@ -33,13 +51,17 @@ object Phys {
     val muCushion: Float get() = MU_CUSHION * (1f - 0.4f * cloth)
     val spinDecel: Float get() = SPIN_DECEL * (1f + 0.4f * cloth)
     /** Cue elevation (radians) from which a firm hit makes the cue ball jump, and how much of the downward blow comes back as lift. */
-    const val JUMP_ELEV = 0.38f
+    const val JUMP_ELEV = 0.698f // 40 degrees
     const val JUMP_GAIN = 0.6f
+
+    /** Below the jump a raised cue bites: past [SWERVE_ELEV] side bends the ball harder, up to [SWERVE_MAX] times as hard at the jump angle. */
+    const val SWERVE_ELEV = 0.38f
+    const val SWERVE_MAX = 1.8f
     const val JUMP_MIN = 0.45f
     /** The fastest the ball can leave the cloth: about 15 cm of height, so a hard jump does not sail off the table. */
     const val JUMP_MAX = 1.7f
     /** A ball this far off the cloth clears another ball or a cushion. */
-    const val CLEAR_BALL = 1.3f * R
+    val CLEAR_BALL: Float get() = 1.3f * R
 }
 
 class Ball(val id: Int) {
@@ -137,6 +159,14 @@ class ShotLog {
     var railAfterContact = false
     var cushionHits = 0
 
+    /** The cue ball passed over a ball before it had touched one: a foul in snooker. */
+    var jumped = false
+
+    /** The first ball was struck with the cue ball still where it lay: it was pushed, not hit. */
+    var pushed = false
+    var startX = 0f
+    var startY = 0f
+
     /** Where the cue ball was at its first contact, and the direction the ball it hit left in. */
     var hitX = 0f
     var hitY = 0f
@@ -148,6 +178,8 @@ class ShotLog {
         potted.clear()
         railAfterContact = false
         cushionHits = 0
+        jumped = false
+        pushed = false
     }
 }
 
@@ -162,7 +194,13 @@ class Sound(val type: Int, val vol: Float) {
 }
 
 /** The predicted path of a shot up to and just past the cue ball's first contact. Points are x, y pairs. */
-class Trace(private val cap: Int = 200) {
+class Trace(private val cap: Int = CAP) {
+    companion object {
+        /** Room for the longest path [World.trace] follows, so that a slow ball's line is never cut off on the way. */
+        const val CAP = 810
+    }
+
+
     val pts = FloatArray(cap * 2)
     var n = 0
     val after = FloatArray(cap * 2)
@@ -198,7 +236,7 @@ class Trace(private val cap: Int = 200) {
  * the same result whether [visual] is on or not, so the computer player can try shots on a copy.
  */
 class World(val visual: Boolean = true) {
-    val balls = Array(16) { Ball(it) }
+    val balls = Array(BALLS) { Ball(it) }
     val log = ShotLog()
     val sounds = ArrayList<Sound>()
     var time = 0f
@@ -213,6 +251,87 @@ class World(val visual: Boolean = true) {
     fun moving(): Boolean {
         for (b in balls) if (!b.potted && b.active) return true
         return false
+    }
+
+    /** Racks for [game]: the 8-ball triangle, or the 9-ball diamond with balls 10 to 15 put away. */
+    fun rack(rng: Random, game: Game) {
+        when (game) {
+            Game.EIGHT -> rack(rng)
+            Game.NINE -> rack9(rng)
+            Game.SNOOKER -> rackSnooker(rng)
+        }
+    }
+
+    /** Snooker: fifteen reds in a triangle just behind the pink, and the colours on their spots. */
+    fun rackSnooker(rng: Random) {
+        val gap = 0.0004f
+        val dy = 2f * R + gap
+        val dx = dy * 0.8660254f
+        val x0 = Table.spots[8] + 2f * R + 0.003f
+        var id = 1
+        for (row in 0..4) for (k in 0..row) {
+            val b = balls[id++]
+            b.stop()
+            b.potted = false
+            b.pocket = -1
+            b.x = x0 + row * dx
+            b.y = Table.H / 2 + (k - row / 2f) * dy
+            resetOrientation(b, rng)
+        }
+        for (k in 0..5) {
+            val b = balls[16 + k]
+            b.stop()
+            b.potted = false
+            b.pocket = -1
+            b.x = Table.spots[k * 2]
+            b.y = Table.spots[k * 2 + 1]
+            resetOrientation(b, rng)
+        }
+        val cue = balls[0]
+        cue.stop()
+        cue.potted = false
+        cue.pocket = -1
+        cue.x = Table.HEAD_X - 0.3f * Table.D_R
+        cue.y = Table.H / 2 + 0.45f * Table.D_R
+        resetOrientation(cue, rng)
+        log.reset()
+        sounds.clear()
+    }
+
+    /** The 9-ball diamond: the 1 on the foot spot, the 9 in the middle, the others anywhere. */
+    fun rack9(rng: Random) {
+        val gap = 0.0005f
+        val dy = 2f * R + gap
+        val dx = dy * 0.8660254f
+        val rows = intArrayOf(1, 2, 3, 2, 1)
+        val others = (2..8).shuffled(rng).toMutableList()
+        var slot = 0
+        for (row in rows.indices) for (k in 0 until rows[row]) {
+            val id = when (slot) {
+                0 -> 1
+                4 -> 9
+                else -> others.removeAt(0)
+            }
+            val b = balls[id]
+            b.stop()
+            b.potted = false
+            b.pocket = -1
+            b.x = Table.FOOT_X + row * dx
+            b.y = Table.H / 2 + (k - (rows[row] - 1) / 2f) * dy
+            resetOrientation(b, rng)
+            slot++
+        }
+        for (id in 10 until BALLS) putAway(balls[id])
+        for (id in 16 until BALLS) putAway(balls[id])
+        val cue = balls[0]
+        cue.stop()
+        cue.potted = false
+        cue.pocket = -1
+        cue.x = Table.HEAD_X
+        cue.y = Table.H / 2
+        resetOrientation(cue, rng)
+        log.reset()
+        sounds.clear()
     }
 
     fun rack(rng: Random) {
@@ -247,6 +366,7 @@ class World(val visual: Boolean = true) {
             b.y = slotY[slot]
             resetOrientation(b, rng)
         }
+        for (id in 16 until BALLS) putAway(balls[id])
         val cue = balls[0]
         cue.stop()
         cue.potted = false
@@ -278,6 +398,8 @@ class World(val visual: Boolean = true) {
             b.jawHits = 0
         }
         val c = balls[0]
+        log.startX = c.x
+        log.startY = c.y
         val dx = cos(angle)
         val dy = sin(angle)
         val ce = cos(elev)
@@ -285,7 +407,8 @@ class World(val visual: Boolean = true) {
         c.vx = dx * speed * ce
         c.vy = dy * speed * ce
         val along = speed * 2.5f * top * ce
-        val across = speed * 2.5f * side * se
+        val bite = 1f + (Phys.SWERVE_MAX - 1f) * ((elev - Phys.SWERVE_ELEV) / (Phys.JUMP_ELEV - Phys.SWERVE_ELEV)).coerceIn(0f, 1f)
+        val across = speed * 2.5f * side * se * bite
         c.wx = dx * along - dy * across
         c.wy = dy * along + dx * across
         c.s = -2.5f * speed * side * ce
@@ -346,16 +469,19 @@ class World(val visual: Boolean = true) {
         }
         for (pass in 0 until 4) {
             var any = false
-            for (i in 0 until 16) {
+            for (i in 0 until BALLS) {
                 val a = balls[i]
                 if (a.potted) continue
-                for (j in i + 1 until 16) {
+                for (j in i + 1 until BALLS) {
                     val b = balls[j]
                     if (b.potted || (!a.active && !b.active)) continue
-                    if (abs(a.z - b.z) > Phys.CLEAR_BALL) continue
                     val dx = b.x - a.x
                     val dy = b.y - a.y
                     val d2 = dx * dx + dy * dy
+                    if (abs(a.z - b.z) > Phys.CLEAR_BALL) {
+                        if (i == 0 && d2 < D2 && log.firstHit < 0) log.jumped = true
+                        continue
+                    }
                     if (d2 < D2) {
                         collide(a, b, dx, dy, d2, h)
                         any = true
@@ -441,6 +567,9 @@ class World(val visual: Boolean = true) {
                     log.firstHit = b.id
                     log.hitX = a.x
                     log.hitY = a.y
+                    val mx = a.x - log.startX
+                    val my = a.y - log.startY
+                    log.pushed = mx * mx + my * my < 0.0015f * 0.0015f
                     val bs = sqrt(b.vx * b.vx + b.vy * b.vy)
                     log.hitNx = if (bs > 1e-6f) b.vx / bs else nx
                     log.hitNy = if (bs > 1e-6f) b.vy / bs else ny
@@ -523,7 +652,16 @@ class World(val visual: Boolean = true) {
                 return
             }
         }
-        // A ball that comes to rest hanging over the drop falls in.
+        // A ball all but at rest with its centre out over the hole has nothing under it, and falls in.
+        if (b.active && b.z <= 0f && b.vx * b.vx + b.vy * b.vy < 0.09f) for (i in ps.indices) {
+            val p = ps[i]
+            val dx = b.x - p.hx
+            val dy = b.y - p.hy
+            if (dx * dx + dy * dy < 0.85f * p.hr * p.hr) {
+                pot(b, i)
+                return
+            }
+        }
         val over = 0.5f * R
         if (b.z <= 0f && (b.x < -over || b.x > Table.W + over || b.y < -over || b.y > Table.H + over) && b.vx * b.vx + b.vy * b.vy < 0.09f) {
             pot(b, nearestPocket(b))

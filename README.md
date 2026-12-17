@@ -5,9 +5,9 @@
 <h1 align="center">Moonrack</h1>
 
 <p align="center">
-  <b>Offline 8-ball pool for Android.</b><br>
+  <b>Offline 8-ball, 9-ball and snooker for Android.</b><br>
   A quiet room, a good table, and 63 opponents waiting for a game.<br>
-  No accounts. No ads. No coins. No internet.
+  No accounts. No ads. No coins. No internet needed.
 </p>
 
 <p align="center">
@@ -15,42 +15,66 @@
 </p>
 
 <p align="center">
-  <img src="docs/table.png" alt="A frame in progress">
+  <img src="docs/table.png" alt="A game of 8-ball in progress">
 </p>
 
 ## Why Moonrack
 
 Most phone pool games want you online, logged in and spending. Moonrack is the opposite: you
-open it and you are at the table. It asks for no permissions, never touches the network, and
-the whole game is under 1 MB.
+open it and you are at the table. The whole game is just over 1 MB, and nothing about you or your
+games leaves your phone. The network is used only to play a friend in the same room, phone to phone.
 
-What it spends its effort on instead is the pool itself: balls that roll, skid, bank and
+What it spends its effort on instead is the game itself: balls that roll, skid, bank and
 curve the way they should, opponents who each play in their own way, and a room that reacts
 when someone plays a good shot.
+
+## Three games
+
+Pick one on the home screen. Every way to play works with all three.
+
+### Snooker
+
+<p align="center">
+  <img src="docs/snooker.png" alt="A frame of snooker">
+</p>
+
+A full-size table with tight pockets, the D and all six colours on their spots. The rules go past
+red-and-colour: free balls, asking the other player to play again after a foul, touching balls,
+re-spotted blacks, conceding, and *foul and a miss* if you switch it on. The cards on the right show
+the score, the break being built and the ball to hit.
+
+### 9-ball
+
+<p align="center">
+  <img src="docs/nineball.png" alt="A game of 9-ball">
+</p>
+
+Hit the lowest ball first. Pot the 9 on a fair shot and you win, on the break or off a combination
+too.
+
+### 8-ball
+
+Solids and stripes, then the black. Call the pocket for the 8 if you like it strict.
 
 ## The table
 
 - **Real cue-ball control.** Top, back and side spin, set on a large cue-ball dial. Raise the
-  butt of the cue to bend the ball round a blocker, or raise it further and hit firmly to jump
+  butt of the cue to bend the ball round a blocker, or raise it past 40° and hit firmly to jump
   clean over one.
 - **Drag to aim, slide to shoot.** Aim by dragging on the table, trim it with the fine-aim
   wheel, then pull the power bar and let go. The aiming guide shortens on thin cuts, so hard
   shots stay hard.
 - **Physics you can trust.** The simulation runs 240 steps a second and is fully
   deterministic: the same shot always gives the same result.
-- **A room with people in it.** Applause for a long pot, a multi-cushion escape or a safety
-  that leaves nothing on; a groan for the one that rattles in the jaws. Or switch the crowd
+- **A room with people in it.** Applause for a hard pot, a bank or a shot that leaves the next
+  ball easy; a groan when the cue ball goes in. Or switch the crowd
   off and hear only the balls.
-
-<p align="center">
-  <img src="docs/curve.png" alt="A curve shot with the cue raised">
-</p>
 
 Keep one finger on the power bar and use another to trim the aim, the spin or the cue's angle,
 and watch the path change before you let go.
 
 <p align="center">
-  <img src="docs/adjust.png" alt="Changing spin and cue angle while the power is held">
+  <img src="docs/adjust.png" alt="Bending a shot: spin and cue angle changed while the power is held">
 </p>
 
 ## Opponents
@@ -65,6 +89,8 @@ and watch the path change before you let go.
   combinations, power breaks, safety play, precision, quick shooting and curve shots.
 - **You can see them think.** When the computer shoots, the corner of the screen shows the
   spin and cue angle it has chosen.
+- **They play each game its own way.** At snooker they break off a thin edge and back to baulk,
+  choose between the black and an easier colour, play safe when nothing is on, and build breaks.
 - **They are not machines.** Their pace and spin are never quite perfect, and now and then a
   hard shot does not come off.
 - **A record against every one of them**, and you can rename any player you like.
@@ -84,19 +110,65 @@ created players can't be edited or deleted. You can make up to 12.
 
 ## Ways to play
 
+<p align="center">
+  <img src="docs/home.png" alt="The home screen">
+</p>
+
 | Mode | What it is |
 |---|---|
 | **Play vs Computer** | Pick an opponent and a match length. |
-| **2 Players** | Pass and play on one phone. |
+| **Pass & play** | Two players on one phone. |
+| **Play nearby** | Two phones in the same room, over Wi-Fi or Bluetooth. |
 | **Computer vs Computer** | Choose two players and watch them settle it. |
-| **Practice** | The table to yourself, no clock and no opponent. |
+| **Tournament** | A knockout for up to eight people and computer players. |
+| **Practice** | Drills for each game, or the table to yourself. |
+
+**Stop when you like.** Leave a game before the end and **Continue** takes it up again where you left
+it. 8-ball, 9-ball and snooker each keep their own.
+
+**Skip the wait.** When the computer is on a long break, pause and press **Fast forward**. The table
+goes straight to the position it leaves you.
+
+<p align="center">
+  <img src="docs/pause.png" alt="The pause menu with Fast forward">
+</p>
+
+### Play nearby
+
+<p align="center">
+  <img src="docs/nearby.png" alt="Hosting or joining a nearby game">
+</p>
+
+One phone hosts and the other joins. On the same Wi-Fi the game is found by itself; with no Wi-Fi,
+use Bluetooth between two paired phones. You watch your friend line up, and their shot plays out on
+your table. Both phones need the same version of Moonrack.
+
+### Tournaments
+
+<p align="center">
+  <img src="docs/tournament.png" alt="A tournament bracket">
+</p>
+
+Enter up to eight players and make the draw. Matches can go on at the same time: one on this phone,
+one on a friend's phone that joined over Wi-Fi, and computer players playing theirs out.
+
+### Practice
+
+<p align="center">
+  <img src="docs/practice.png" alt="The snooker drills">
+</p>
+
+Set positions for each game, from three easy balls to a full rack. Turn on **Timed** to play against
+a par time for up to three stars.
+
+### Settings
 
 Set it up how you like it:
 
 - **Match:** single frame, best of 3, 5 or 7, or first to win two in a row.
 - **Break:** decided by coin toss or by a lag to the head cushion; alternate breaks or winner breaks.
 - **Shot clock:** off, 20, 30 or 45 seconds.
-- **Call the 8-ball pocket:** on or off.
+- **Extra rules:** call the pocket for the 8-ball, and foul and a miss in snooker.
 - **Cloth:** six colours, and a table speed slider from slow and grippy to fast and slick.
 
 <p align="center">
@@ -126,11 +198,8 @@ wrap, accent colour and inlay.
 2. Open it on your phone. Android will ask you to allow installs from your browser or file
    manager; allow it once.
 
-Needs Android 8.0 or newer. Plays in landscape.
-
-<p align="center">
-  <img src="docs/home.png" alt="The home screen">
-</p>
+Needs Android 8.0 or newer. Plays in landscape. Android asks about nearby devices only if you choose
+Bluetooth play.
 
 ## Build it yourself
 
@@ -150,7 +219,8 @@ What changed in each version is in the [changelog](CHANGELOG.md).
 
 The code is licensed under the [Apache License 2.0](LICENSE).
 
-The table sounds are from [pooltool](https://github.com/ekiefl/pooltool) and the audience
+The chalk was recorded for this game. The table sounds are from
+[pooltool](https://github.com/ekiefl/pooltool) and the audience
 recordings are by Quistard, klankbeeld and v_hazard and from Wikimedia Commons, each under
 its own licence. The full list is in [NOTICE](NOTICE) and on the Credits screen in Settings.
 

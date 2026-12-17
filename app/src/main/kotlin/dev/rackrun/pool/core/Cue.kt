@@ -19,8 +19,11 @@ class CueConfig(
     /** Furthest the tip may strike from the ball's centre, as a fraction of the radius. */
     fun maxOffset(): Float = 0.25f + 0.03f * spin
 
-    /** Length of the aiming guide past the object ball, metres: a short hint of direction, not the whole path. */
-    fun guideLen(): Float = Table.R * (1.5f + 0.55f * guide)
+    /**
+     * Length of the aiming guide past the object ball, metres: a short hint of direction, not the whole
+     * path. On the snooker table, with its small balls and tight pockets, it runs twice as far.
+     */
+    fun guideLen(): Float = Table.R * (1.5f + 0.55f * guide) * (if (Table.snooker) 2f else 1f)
 
     /** Extra seconds this cue adds to the shot clock. */
     fun bonusTime(): Float = (time - 1) * 1.5f

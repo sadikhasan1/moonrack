@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.Typeface
+import dev.rackrun.pool.core.BALLS
 import dev.rackrun.pool.core.Ball
 import dev.rackrun.pool.core.CueConfig
 import dev.rackrun.pool.core.Table
@@ -34,13 +35,30 @@ object Pal {
         0xFFEE7A1C.toInt(), 0xFF1E8F4A.toInt(), 0xFF7A1F1F.toInt(), 0xFF151518.toInt(),
     )
 
-    fun ballColor(id: Int): Int = if (id <= 8) ball[id] else ball[id - 8]
+    /** Snooker's red and its colours, yellow to black. */
+    val snookerBall = intArrayOf(
+        0xFFC41E1A.toInt(), 0xFFF2C21B.toInt(), 0xFF1E8F4A.toInt(), 0xFF7A4A26.toInt(),
+        0xFF1E56C8.toInt(), 0xFFF07FA6.toInt(), 0xFF151518.toInt(),
+    )
+
+    fun ballColor(id: Int): Int = when {
+        Table.snooker && id in 1..15 -> snookerBall[0]
+        id >= 16 -> snookerBall[(id - 15).coerceAtMost(6)]
+        id <= 8 -> ball[id]
+        else -> ball[id - 8]
+    }
 
     val feltNames = arrayOf("Green", "Blue", "Red", "Purple", "Slate", "Teal")
     val felt = intArrayOf(
         0xFF1C7A50.toInt(), 0xFF1F5FA8.toInt(), 0xFF9A2C34.toInt(),
         0xFF5A3A96.toInt(), 0xFF4A5661.toInt(), 0xFF167C7C.toInt(),
     )
+
+    /** Snooker's cloth: the brighter, yellower green of a match table, used when the cloth is set to green. */
+    const val SNOOKER_GREEN = 0xFF1E8C3A.toInt()
+
+    /** The cloth colour for setting [k] on the table now in use. */
+    fun cloth(k: Int): Int = if (k == 0 && Table.snooker) SNOOKER_GREEN else felt[k.coerceIn(0, felt.size - 1)]
 
     fun shade(c: Int, k: Float): Int {
         val r = (Color.red(c) * k).toInt().coerceIn(0, 255)
@@ -68,8 +86,8 @@ class BallSkin(val size: Int) {
     private val spec = IntArray(n)
     private val alpha = IntArray(n)
     private val buf = IntArray(n)
-    private val bmps = arrayOfNulls<Bitmap>(16)
-    private val glyphs = Array(16) { IntArray(G * G) }
+    private val bmps = arrayOfNulls<Bitmap>(BALLS)
+    private val glyphs = Array(BALLS) { IntArray(G * G) }
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     init {
@@ -146,7 +164,9 @@ class BallSkin(val size: Int) {
         val br = Color.red(base)
         val bg = Color.green(base)
         val bb = Color.blue(base)
-        val stripe = id > 8
+        // snooker balls are plain: no number and no stripe
+        val plain = Table.snooker || id >= 16
+        val stripe = id > 8 && !plain
         val glyph = glyphs[id]
         for (i in 0 until n) {
             val a = alpha[i]
@@ -167,6 +187,8 @@ class BallSkin(val size: Int) {
                 if (max(abs(lx), max(abs(ly), abs(lz))) > 0.972f) {
                     r = 205; g = 40; bl = 40
                 }
+            } else if (plain) {
+                r = br; g = bg; bl = bb
             } else {
                 val az = abs(lz)
                 if (az > CAP) {
@@ -200,7 +222,10 @@ class BallSkin(val size: Int) {
             p.shader = null
             p.style = Paint.Style.FILL
             val col = Pal.ballColor(id)
-            if (id > 8) {
+            if (Table.snooker || id >= 16) {
+                p.color = Pal.alpha(col, a)
+                c.drawCircle(x, y, r, p)
+            } else if (id > 8) {
                 p.color = Pal.alpha(Pal.IVORY, a)
                 c.drawCircle(x, y, r, p)
                 c.save()
@@ -345,7 +370,7 @@ object CueArt {
 
 /** Renders the table (wood, cushions, cloth, pockets) once into a bitmap. */
 object TableArt {
-    const val RAIL = 2.7f * Table.R
+    val RAIL: Float get() = 2.7f * Table.R
 
     fun build(sc: Float, felt: Int): Bitmap {
         val m = RAIL * sc
@@ -357,7 +382,7 @@ object TableArt {
         val c = Canvas(bmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         val r = Table.R * sc
-        val base = Pal.felt[felt.coerceIn(0, Pal.felt.size - 1)]
+        val base = Pal.cloth(felt)
 
         // wooden frame
         p.shader = LinearGradient(
@@ -425,13 +450,27 @@ object TableArt {
         }
         p.shader = null
 
-        // spots
-        p.color = 0x38FFFFFF
-        c.drawCircle(Table.HEAD_X * sc, h / 2, r * 0.14f, p)
-        c.drawCircle(Table.FOOT_X * sc, h / 2, r * 0.14f, p)
-        p.strokeWidth = max(1f, r * 0.05f)
-        p.color = 0x1EFFFFFF
-        c.drawLine(Table.HEAD_X * sc, 0f, Table.HEAD_X * sc, h, p)
+        if (Table.snooker) {
+            // the baulk line, the D and the six spots
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = max(1f, r * 0.08f)
+            p.color = 0x40FFFFFF
+            val bx = Table.HEAD_X * sc
+            val dr = Table.D_R * sc
+            c.drawLine(bx, 0f, bx, h, p)
+            c.drawArc(bx - dr, h / 2 - dr, bx + dr, h / 2 + dr, 90f, 180f, false, p)
+            p.style = Paint.Style.FILL
+            p.color = 0x48FFFFFF
+            for (k in 0..5) c.drawCircle(Table.spots[k * 2] * sc, Table.spots[k * 2 + 1] * sc, r * 0.16f, p)
+        } else {
+            // spots
+            p.color = 0x38FFFFFF
+            c.drawCircle(Table.HEAD_X * sc, h / 2, r * 0.14f, p)
+            c.drawCircle(Table.FOOT_X * sc, h / 2, r * 0.14f, p)
+            p.strokeWidth = max(1f, r * 0.05f)
+            p.color = 0x1EFFFFFF
+            c.drawLine(Table.HEAD_X * sc, 0f, Table.HEAD_X * sc, h, p)
+        }
 
         // pockets
         for (pk in Table.pockets) {

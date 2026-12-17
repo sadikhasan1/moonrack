@@ -18,6 +18,31 @@ class Store(ctx: Context) {
     var oppView = sp.getInt("oppView", 0).coerceIn(0, 2)
     var timer = sp.getInt("timer", 30)
     var callPocket = sp.getBoolean("callPocket", false)
+
+    /** Snooker: whether a foul and a miss is called, and the balls can be put back for it. */
+    var missRule = sp.getBoolean("missRule", false)
+
+    /** The tournament in progress on this phone, as [dev.rackrun.pool.core.Tournament.encode] wrote it. */
+    var tour: String? = sp.getString("tour", null)
+
+    /** The game for every mode: 0 8-ball, 1 9-ball, 2 snooker. */
+    var kind = sp.getInt("kind", if (sp.getBoolean("nine", false)) 1 else 0)
+
+    /** The games left before the end, one for each of 8-ball, 9-ball and snooker: see GameView's snapshot. */
+    private val kept = arrayOfNulls<String>(3).also { k ->
+        for (i in 0..2) k[i] = sp.getString("resume$i", null)
+        // there used to be one for all three: it goes to the game it was of (its fourth field)
+        sp.getString("resume", null)?.let { old -> old.split("\t").getOrNull(3)?.toIntOrNull()?.let { if (it in 0..2 && k[it] == null) k[it] = old } }
+    }
+
+    /** The unfinished game of the kind now chosen, to be continued from the home screen. */
+    var resume: String?
+        get() = kept[kind.coerceIn(0, 2)]
+        set(v) { kept[kind.coerceIn(0, 2)] = v }
+    /** Whether the screen turns over when the phone is held the other way up. */
+    var autoRotate = sp.getBoolean("autoRotate", false)
+    /** With that off, which of the two landscape ways up the screen stays: true for the reverse one. */
+    var flipped = sp.getBoolean("flipped", false)
     var sound = sp.getBoolean("sound", true)
     var crowd = sp.getBoolean("crowd", true)
     /** Match length: 0 single frame, 1 best of 3, 2 best of 5, 3 best of 7, 4 first to win two frames in a row. */
@@ -64,8 +89,9 @@ class Store(ctx: Context) {
 
     fun save() {
         val e = sp.edit()
-        e.putInt("felt", felt).putFloat("cloth", cloth).putInt("oppView", oppView).putInt("oppSort", oppSort).putInt("timer", timer).putBoolean("callPocket", callPocket)
-            .putBoolean("sound", sound).putBoolean("crowd", crowd).putInt("format", format).putInt("breakRule", breakRule).putBoolean("freeBuild", freeBuild).putInt("opp", opp).putInt("watchA", watchA).putInt("watchB", watchB)
+        e.putInt("felt", felt).putFloat("cloth", cloth).putInt("oppView", oppView).putInt("oppSort", oppSort).putInt("timer", timer).putBoolean("callPocket", callPocket).putBoolean("missRule", missRule).putInt("kind", kind).putString("tour", tour).remove("resume")
+        for (i in 0..2) e.putString("resume$i", kept[i])
+        e.putBoolean("sound", sound).putBoolean("autoRotate", autoRotate).putBoolean("flipped", flipped).putBoolean("crowd", crowd).putInt("format", format).putInt("breakRule", breakRule).putBoolean("freeBuild", freeBuild).putInt("opp", opp).putInt("watchA", watchA).putInt("watchB", watchB)
             .putString("p1", p1).putString("p2", p2)
             .putString("face0", faces[0]).putString("face1", faces[1]).putInt("faceBg0", faceBg[0]).putInt("faceBg1", faceBg[1])
             .putInt("cueIdx", cueIdx)
@@ -83,4 +109,14 @@ class Store(ctx: Context) {
         save()
         return last
     }
+
+    /** A drill's best timed clearance in seconds, or 0 if it has not been done against the clock. */
+    fun drillBest(key: String): Float = sp.getFloat("drill_$key", 0f)
+
+    fun setDrillBest(key: String, t: Float) = sp.edit().putFloat("drill_$key", t).apply()
+
+    /** How many times a drill has been cleared. */
+    fun drillClears(key: String): Int = sp.getInt("drillN_$key", 0)
+
+    fun drillCleared(key: String) = sp.edit().putInt("drillN_$key", drillClears(key) + 1).apply()
 }

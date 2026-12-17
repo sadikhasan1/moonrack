@@ -1,5 +1,71 @@
 # Changelog
 
+## 1.5
+
+### New games
+
+- **9-ball.** Pick 8-Ball, 9-Ball or Snooker on the home screen. In 9-ball the lowest ball on the
+  table must be hit first; the 9 potted on a fair shot wins, on the break or in a combination as
+  well. A foul gives ball in hand anywhere; a 9 potted on a foul comes back to its spot.
+- **Snooker, on its own table.** A full-size table with tighter pockets, the D and the six spots,
+  15 reds and the colours. Red then colour while reds remain, then the colours in order. Fouls
+  give the opponent at least 4 points, an in-off gives ball in hand in the D, and the frame goes
+  to the higher score, with the black re-spotted on a tie.
+- **The finer snooker rules.**
+  - *Free ball:* snookered after a foul, you may play any ball as the ball on, for its value.
+  - *Play again:* after a foul you can have the other player play the next shot from where the
+    balls lie.
+  - *Foul and a miss*, off unless it is switched on in Settings: failing to hit a ball on that
+    could have been hit lets the other player have the balls put back. A third miss in a row with a
+    ball on there to be hit full loses the frame.
+  - *Conceding:* once you need fouls to win, you can give up the frame on your turn. Computer
+    players concede a lost frame as well.
+  - Playing away from a ball you are touching is fair, playing into it is a push and a foul, and so
+    is jumping over a ball.
+  - With only the black left any foul ends the frame, and who plays a re-spotted black is drawn by lot.
+- **A snooker screen of its own.** The table takes the whole height. Each player has a card down the
+  right with the score, frames won, portrait and current break. Between the cards are the ball on,
+  the clock and the points left. Fine aim opens over the cards while the power is held.
+
+### New ways to play
+
+- **Play nearby.** Play a friend in the same room, each on your own phone: over the same Wi-Fi
+  (the game is found by itself, or type the host's address), or over Bluetooth between phones
+  paired in the system settings. You see your friend's cue as they line up, and their shot plays
+  out on your table as on theirs. Both phones need the same version of the game.
+- **Tournaments.** Up to eight players, people or computer players, in a knockout with a random
+  draw and byes. Matches can go on at the same time: play one on this phone, send one to a
+  friend's phone that joined over Wi-Fi, and have two computer players play theirs out. The
+  bracket is kept if the app is closed.
+- **Practice drills.** Practice opens a list of set positions for each game, from a first easy pot
+  to a full rack, and a free table.
+- **Timed clears.** Turn Timed on and each drill runs against the clock with a par time. A foul
+  puts the balls back where they were and adds 5 seconds. Clearing gives one to three stars, and
+  your best time is kept.
+- **Continue.** Leave a game before the end and Continue on the home screen takes it up again at
+  the start of the turn it was left on, even if the app was closed. 8-ball, 9-ball and snooker each
+  keep their own unfinished game.
+- **Fast forward.** While the computer is at the table, the pause menu can skip the rest of its turn:
+  the shots are not shown, and the table goes straight to the position left for the next player.
+
+### Better play
+
+- **Computer players who know snooker.** They break with a thin clip off the end red and bring the
+  cue ball back to baulk, roll pots in at snooker pace, weigh each colour by its points and their
+  chance of potting it, and play safe when no good pot is on. The best of them plan ahead and build
+  real breaks, and a top player on a run of reds and blacks may go for a 147.
+- **Applause that means something.** The crowd claps a hard pot, a shot that brings the cue ball
+  round to an easy next ball, banks, combinations and doubles, not every pot. Fouls are never
+  applauded, and the groan for an in-off comes as the cue ball falls.
+- **The sound of chalk.** When the computer's turn ends and it is yours, you hear the cue being
+  chalked, a few twists more or less each time.
+- **The raised cue.** The cue ball does not leave the cloth below 40°. From about 22° up to there,
+  side spin bends it ever more tightly instead.
+- **A truer guide.** The aiming line runs all the way to the ghost ball; on a long soft shot it used
+  to stop partway.
+- **A ball hanging out over a pocket drops** instead of sitting on the edge of the hole.
+- **Auto-rotate is off** unless it is switched on in Settings.
+
 ## 1.4
 
 - **Create your own players.** "+ New" in the opponent list opens an editor: name and nickname,
