@@ -903,11 +903,14 @@ object Ai {
         val cx = Table.HEAD_X - 0.01f
         // the player's own error on the clip, for judging how a break holds up when it is slightly off
         // the break is the shot a player has practised most: a top player's is grooved
-        val sigma = 0.0008f * (3 - prof.depth)
+        val sigma = breakSigma(prof)
         val tried = ArrayList<Pair<AiShot, Float>>()
-        // From either side of the D, two spots each: the cue ball takes the outside edge of the corner red on
-        // its own side, off the top cushion and round the side cushion, back down to baulk.
-        for (side in floatArrayOf(-1f, 1f)) for (spot in floatArrayOf(0.6f, 0.85f)) for (f in floatArrayOf(0.76f, 0.82f, 0.88f, 0.94f)) {
+        // As the professionals break off: from between the brown and the yellow, close to the brown. The cue
+        // ball takes the outside edge of the last red on that side, off the top cushion and round both side
+        // cushions, back down to baulk.
+        val yellow = base.balls[16]
+        val yellowSide = if (yellow.potted || yellow.y >= cy) 1f else -1f
+        for (side in floatArrayOf(yellowSide)) for (spot in floatArrayOf(0.15f, 0.25f, 0.35f, 0.45f)) for (f in floatArrayOf(0.76f, 0.82f, 0.88f, 0.94f)) {
             val y0 = cy + side * Table.D_R * spot
             if (!game.canPlace(base, cx, y0)) continue
             val cueY = y0
@@ -919,13 +922,21 @@ object Ai {
             val d = sqrt(dx * dx + dy * dy)
             // a line passing f x (2R) from the red's centre: the cue ball takes the thinnest of edges off it
             val ang = atan2(dy, dx) + sign * asinSafe(f * 2f * R / d)
-            for (pace in floatArrayOf(0.4f, 0.47f, 0.54f, 0.62f, 0.7f)) for (sp in floatArrayOf(0f, 0.4f, 0.8f)) {
-                // side that helps the cue ball round the far cushions
+            for (pace in floatArrayOf(0.4f, 0.46f, 0.52f, 0.58f, 0.64f, 0.7f)) for (sp in floatArrayOf(0.3f, 0.55f, 0.8f)) {
+                // running side, to swing the cue ball round off the far cushions
                 val sideSpin = -sign * sp * cue.maxOffset()
-                val sim = simulate(base, cx, cueY, ang, pace * cue.maxSpeed(), 0f, sideSpin)
+                val sim = simulate(base, cx, cueY, ang, pace * cue.maxSpeed(), BREAK_TOP, sideSpin)
                 if (sim.log.firstHit !in 1..15) continue
-                tried += AiShot(ang, pace, sideSpin, 0f, true, cx, cueY, -1) to breakValue(base, sim, game)
+                tried += AiShot(ang, pace, sideSpin, BREAK_TOP, true, cx, cueY, -1) to breakValue(base, sim, game)
             }
+        }
+        // Where the cue ball stops on the way back is a matter of pace: the best lines are tried again a
+        // little softer and firmer, to find the weight that leaves it behind a baulk colour.
+        for ((sh, _) in tried.sortedByDescending { it.second }.take(8)) for (dp in floatArrayOf(-0.02f, -0.01f, 0.01f, 0.02f)) {
+            val pace = (sh.speedFrac + dp).coerceIn(0.38f, 0.7f)
+            val sim = simulate(base, sh.cueX, sh.cueY, sh.angle, pace * cue.maxSpeed(), BREAK_TOP, sh.side)
+            if (sim.log.firstHit !in 1..15) continue
+            tried += AiShot(sh.angle, pace, sh.side, BREAK_TOP, true, sh.cueX, sh.cueY, -1) to breakValue(base, sim, game)
         }
         // The best few are played again slightly off, as the player's arm will really deliver them, and
         // the one that leaves the least on average is taken: a break that only works when perfect is no good.
@@ -934,7 +945,7 @@ object Ai {
         for ((sh, v0) in tried.sortedByDescending { it.second }.take(12)) {
             var sum = v0
             for (k in BREAK_OFF) {
-                val sim = simulate(base, sh.cueX, sh.cueY, sh.angle + k * sigma, sh.speedFrac * cue.maxSpeed(), 0f, sh.side)
+                val sim = simulate(base, sh.cueX, sh.cueY, sh.angle + k * sigma, sh.speedFrac * cue.maxSpeed(), BREAK_TOP, sh.side)
                 sum += if (sim.log.firstHit !in 1..15) -5f else breakValue(base, sim, game)
             }
             val mean = sum / (BREAK_OFF.size + 1)
@@ -945,6 +956,22 @@ object Ai {
         // so the snooker is often only half on, or missed
         val err = gaussian(rng).coerceIn(-2f, 2f) * sigma
         return AiShot(s.angle + err, s.speedFrac, s.side, s.top, true, s.cueX, s.cueY, -1)
+    }
+
+    /** The break-off is struck just below the middle of the cue ball. */
+    private const val BREAK_TOP = -0.1f
+
+    /** For measuring only: replaces the break-off error when set. */
+    internal var breakSigmaForTest: Float? = null
+
+    /**
+     * The error on the break-off, in radians. A snooker off the break hangs on the thinnest of contacts,
+     * and the best players have grooved it: their error shrinks with their everyday aim, to under a third for the very best.
+     */
+    private fun breakSigma(prof: AiProfile): Float {
+        breakSigmaForTest?.let { return it }
+        val grooved = (prof.noiseDeg / 0.29f).coerceIn(0.25f, 1f)
+        return 0.0008f * (3 - prof.depth) * grooved
     }
 
     /** How far off, in the player's own error, a break is tried again to see that it still works. */
@@ -1213,8 +1240,10 @@ object Ai {
         collect(sim, cb.x, cb.y, (1..15).filter { !sim.balls[it].potted }, reply, -1)
         var easiest = 0f
         for (r in reply) if (r.score > easiest) easiest = r.score
-        // the baulk cushion is worth most; past the baulk line the cue ball is out in the open
-        val home = (1f - cb.x / Table.HEAD_X).coerceIn(-1.5f, 1f) * 2f
+        // The baulk cushion is worth most: there the other player cannot get down on the cue ball to
+        // screw or stun it. Past the baulk line it is out in the open.
+        val home = (1f - cb.x / Table.HEAD_X).coerceIn(-1.5f, 1f) * 2f +
+            (1f - (cb.x - R) / ON_CUSHION).coerceIn(0f, 1f) * 2.5f
         // a red or two always comes off the pack; more than that and the other player has a free choice
         var loose = 0
         for (i in 1..15) {
@@ -1223,8 +1252,12 @@ object Ai {
             if (!a.potted && !b.potted && hypot(b.x - a.x, b.y - a.y) > 4f * R) loose++
         }
         // a red down on the break is a turn at the table, but the reply is what matters if it is missed
-        return (if (pts > 0) 0.8f else 0f) + home - max(0, loose - 2) * 0.3f - min(3f, easiest) * 1.3f + snookered(sim) * 0.5f
+        return (if (pts > 0) 0.8f else 0f) + home - max(0, loose - 2) * 0.3f - min(3f, easiest) * 1.3f +
+            snookered(sim) * (0.3f + 0.5f * (1f - (cb.x - R) / ON_CUSHION).coerceIn(0f, 1f))
     }
+
+    /** How close to the baulk cushion counts as on it, for a break-off. */
+    private const val ON_CUSHION = 0.2f
 
     /**
      * How well a break shot snookers the other player: the fewer reds the cue ball can see where it
@@ -1235,16 +1268,31 @@ object Ai {
         if (cb.potted) return 0f
         val reds = (1..15).filter { !sim.balls[it].potted }
         if (reds.isEmpty()) return 0f
-        val seen = reds.count { clear(sim, cb.x, cb.y, sim.balls[it].x, sim.balls[it].y, it) }
-        var v = if (seen == 0) 2.2f else (1f - seen.toFloat() / reds.size) * 1.2f
+        // a red counts as seen if any part of it can be struck straight
+        val seen = reds.count { id -> SNOOKER_EDGES.any { f -> edgeClear(sim, cb.x, cb.y, id, f) } }
+        var v = if (seen == 0) 5f else (1f - seen.toFloat() / reds.size) * 1.2f
         // behind a baulk colour: close to it, on the baulk-cushion side
         for (id in 16..18) {
             val b = sim.balls[id]
             if (b.potted) continue
             val d = hypot(b.x - cb.x, b.y - cb.y)
-            if (cb.x < b.x && d < 0.16f) { v += 0.6f * (1f - d / 0.16f); break }
+            if (cb.x < b.x && d < 0.16f) { v += (if (seen == 0) 2f else 0.6f) * (1f - d / 0.16f); break }
         }
         return v
+    }
+
+    /** Where on a red, from one edge across to the other, a snooker is checked for a way through. */
+    private val SNOOKER_EDGES = FloatArray(13) { -0.96f + it * 0.16f }
+
+    /** True when the cue ball at ([cx], [cy]) can reach ball [id] at [f] of the way across it with nothing in the way. */
+    private fun edgeClear(w: World, cx: Float, cy: Float, id: Int, f: Float): Boolean {
+        val b = w.balls[id]
+        val d = hypot(b.x - cx, b.y - cy)
+        if (d < 2f * R) return true
+        val to = atan2(b.y - cy, b.x - cx)
+        val off = asinSafe(f * 2f * R / d)
+        val run = d * cos(off) - 2f * R * sqrt(1f - f * f)
+        return clear(w, cx, cy, cx + cos(to + off) * run, cy + sin(to + off) * run, id)
     }
 
     private fun gaussian(rng: Random): Float {

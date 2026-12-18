@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.6.1
+
+- **The middle of the short cushions is flat again.** A ball that hit the end cushion near its
+  middle could bounce straight back the way it came, as if off a corner. It now comes off at the
+  mirrored angle.
+- **The snooker break-off, as Ronnie O'Sullivan plays it.** From between the brown and the yellow,
+  the last red of the pack taken thin, struck just below centre with running side, off the cushions
+  and back down to the baulk cushion, where the other player cannot get at the cue ball. Ronan
+  O'Solliman gets it there about five times in six, often right behind the yellow.
+- **No screw off the cushion.** With the cue ball against a cushion, or a ball right behind it, a level
+  cue cannot get down to strike it low: the lower part of the spin ball is shaded, and the cue has to
+  be raised to screw. The computer plays by the same rule.
+- **Faces turned to each other.** On the 8-ball and 9-ball bars the right-hand player's portrait is
+  mirrored, so the two players face each other.
+- **Nearby play needs this version on both phones.**
+
 ## 1.6
 
 - **A simpler home screen.** Pick a game, press Play: 18 things to tap are now 10. Playing with other

@@ -97,11 +97,14 @@ object Table {
             Seg(c, 0f, W / 2 - m, 0f, true),
             Seg(c, 0f, c - 0.76f * jc, -0.65f * jc, false),
             Seg(W / 2 - m, 0f, W / 2 - m + 0.3f * js, -0.954f * js, false),
-            Seg(0f, c, 0f, H / 2, true),
+            // The end cushion runs whole from corner to corner. Split at the middle, its two ends
+            // would meet there as a rounded point, and a ball landing on it would bounce back.
+            Seg(0f, c, 0f, H - c, true),
             Seg(0f, c, -0.65f * jc, c - 0.76f * jc, false),
         )
         val all = ArrayList<Seg>()
         for (s in base) for (fx in 0..1) for (fy in 0..1) {
+            if (fy == 1 && s.ax == 0f && s.bx == 0f) continue
             val ax = if (fx == 1) W - s.ax else s.ax
             val bx = if (fx == 1) W - s.bx else s.bx
             val ay = if (fy == 1) H - s.ay else s.ay

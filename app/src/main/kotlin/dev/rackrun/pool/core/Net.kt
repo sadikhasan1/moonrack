@@ -86,7 +86,7 @@ object Net {
      * 4: a slow ball out over a hole drops.
      * 5: 8-ball with the pocket called for every shot.
      */
-    const val VERSION = 5
+    const val VERSION = 6
     const val PORT = 47860
     const val SERVICE = "_moonrack._tcp."
     const val BT_UUID = "6f1c5e2a-3b9d-4f0e-9a51-2d7c8e4b6a10"

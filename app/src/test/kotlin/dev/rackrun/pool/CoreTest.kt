@@ -4,6 +4,7 @@ import dev.rackrun.pool.core.*
 import org.junit.Assert.*
 import org.junit.Test
 import kotlin.math.max
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -52,6 +53,60 @@ class CoreTest {
         assertTrue(w.balls[1].potted)
         val c = w.balls[0]
         return if (!c.potted) c.y else if (c.pocket == 1) -1f else 2f  // followed into the top pocket, or drew back into the bottom one
+    }
+
+    /** The middle of an end cushion is flat: a ball hitting it on a slant comes off at the mirrored angle, not back along its path. */
+    @Test fun endCushionMiddleIsFlat() {
+        for (snooker in listOf(false, true)) {
+            Table.use(snooker)
+            for (right in listOf(true, false)) for (up in listOf(true, false)) for (off in listOf(0f, 0.3f * R, -0.3f * R)) {
+                val w = empty()
+                val hx = if (right) Table.W - R else R
+                val hy = Table.H / 2 + off
+                val sx = if (right) -1f else 1f
+                val sy = if (up) 1f else -1f
+                put(w, 0, hx + sx * 0.4f, hy + sy * 0.2f)
+                w.strike(atan2(-sy * 0.2f, -sx * 0.4f), 1.5f, 0f, 0f)
+                var n = 0; while (w.log.cushionHits == 0 && n++ < 5000) w.step(Phys.TICK)
+                repeat(30) { w.step(Phys.TICK) }
+                val b = w.balls[0]
+                val msg = "snooker=$snooker right=$right up=$up off=$off v=(${b.vx}, ${b.vy})"
+                assertEquals(msg, 1, w.log.cushionHits)
+                assertTrue(msg, b.vx * sx > 0f)
+                assertTrue(msg, b.vy * -sy > 0.3f * abs(b.vx))
+            }
+        }
+        Table.use(false)
+    }
+
+    /** The cue ball's speed along the shot a quarter of a second after a full screw shot meets a ball 0.5 m ahead: below zero, it is coming back. */
+    private fun screwFrom(x: Float, behind: Int = -1, elev: Float = 0f): Float {
+        val w = empty()
+        val y = 0.56f
+        put(w, 0, x, y); put(w, 3, x + 0.5f, y)
+        if (behind >= 0) put(w, behind, x - 2 * R - 0.002f, y)
+        w.strike(0f, 2.5f, 0f, -0.5f, elev)
+        var n = 0
+        while (w.log.firstHit < 0 && n++ < 10000) w.step(Phys.TICK)
+        repeat(60) { w.step(Phys.TICK) }
+        return w.balls[0].vx
+    }
+
+    /** With a cushion or a ball right behind the cue ball, a level cue cannot get down to screw it. */
+    @Test fun noScrewOffTheCushion() {
+        val open = screwFrom(0.6f)
+        val frozen = screwFrom(R + 0.001f)
+        val blocked = screwFrom(0.6f, behind = 5)
+        val raised = screwFrom(R + 0.001f, elev = 0.4f)
+        println("cue ball speed after the hit: open $open, off the cushion $frozen, with a ball behind $blocked, cue raised $raised")
+        assertTrue("the screw comes back in the open: $open", open < -0.3f)
+        assertTrue("no screw off the cushion: $frozen", frozen > -0.05f)
+        assertTrue("no screw with a ball behind: $blocked", blocked > -0.05f)
+        assertTrue("a raised cue can still screw: $raised", raised < -0.1f)
+        // and the room behind is seen for what it is
+        val w = empty(); put(w, 0, R + 0.001f, 0.56f)
+        assertEquals(BEHIND_CUSHION, w.cueBehind(0f))
+        assertEquals(0, w.cueBehind(PI.toFloat()))
     }
 
     @Test fun followStunDraw() {
@@ -1151,6 +1206,27 @@ class CoreTest {
             println("snooker breaks: $n, fouls $fouls, cue ball back in the baulk half $back, ${(System.nanoTime() - t0) / 1_000_000 / n} ms each")
             assertTrue("too many breaks fouled: $fouls of $n", fouls <= 2)
             assertTrue("the cue ball should mostly come back up the table: $back of $n", back >= n * 2 / 3)
+        } finally { Table.use(false) }
+    }
+
+    /** The best snooker player breaks off as Ronnie O'Sullivan does: the last red, three cushions, and the cue ball back on the baulk cushion. */
+    @Test fun theBestBreakOffEndsOnTheBaulkCushion() {
+        Table.use(true)
+        try {
+            val prof = AiProfile.ROSTER.first { it.name == "Ronan O'Solliman" }
+            var home = 0
+            val n = 12
+            for (seed in 0 until n) {
+                val w = World(false).also { it.rack(Random(seed), Game.SNOOKER) }
+                val base = w.copy()
+                val g = EightBall(Mode.VS_AI, false, Game.SNOOKER)
+                val s = Ai.think(w, g, prof.cue, prof, Random(seed))
+                w.balls[0].x = s.cueX; w.balls[0].y = s.cueY
+                w.log.reset(); w.strike(s.angle, s.speedFrac * prof.cue.maxSpeed(), s.side, s.top, s.elev); run(w)
+                if (g.judge(base, w)[1] == 0 && w.balls[0].x < R + 0.2f) home++
+            }
+            println("Ronan's break-off came back to the baulk cushion in $home of $n")
+            assertTrue("back on the baulk cushion only $home of $n times", home >= n * 2 / 3)
         } finally { Table.use(false) }
     }
 

@@ -18,6 +18,7 @@ import android.view.Surface
 import android.view.View
 import android.view.WindowInsets
 import android.widget.EditText
+import dev.rackrun.pool.core.BEHIND_BALL
 import dev.rackrun.pool.core.Ai
 import dev.rackrun.pool.core.AiProfile
 import dev.rackrun.pool.core.AiShot
@@ -572,6 +573,7 @@ class GameView(private val act: Activity) : View(act) {
         power = 0f
         spinX = 0f
         spinY = 0f
+        lowTold = false
         elev = 0f
         angle = 0f
         timeLeft = 99f
@@ -2463,6 +2465,7 @@ class GameView(private val act: Activity) : View(act) {
         power = 0f
         spinX = 0f
         spinY = 0f
+        lowTold = false
         elev = 0f
         timeLeft = shotClock + shooterCue.bonusTime()
         if (remoteTurn) {
@@ -2588,6 +2591,10 @@ class GameView(private val act: Activity) : View(act) {
             val k = wild / WILD_MAX * 0.15f
             spinX = (spinX + (rng.nextFloat() * 2f - 1f) * k).coerceIn(-1f, 1f)
             spinY = (spinY + (rng.nextFloat() * 2f - 1f) * k).coerceIn(-1f, 1f)
+        }
+        if (spinY < lowSpin() && !lowTold) {
+            lowTold = true
+            toast(if (world.cueBehind(angle) == BEHIND_BALL) "A ball behind: no screw from a level cue" else "Cushion behind: no screw from a level cue")
         }
         beginStrike(angle, speedFrac(power), spinX * cue.maxOffset(), spinY * cue.maxOffset(), elev)
     }
@@ -3383,7 +3390,9 @@ class GameView(private val act: Activity) : View(act) {
                 // show where the cue ball is being struck, then hold the aim a moment before pulling back
                 val mo = shooterCue.maxOffset()
                 spinX = (s.side / mo).coerceIn(-1f, 1f) * k
-                spinY = (s.top / mo).coerceIn(-1f, 1f) * k
+                // a cushion or ball behind the cue ball keeps the cue up, whatever was planned
+                val top = if (s.place) s.top else max(s.top, world.lowestTop(s.angle, s.elev))
+                spinY = (top / mo).coerceIn(-1f, 1f) * k
                 // a curve shot: the butt of the cue comes up as the aim settles
                 elev = s.elev * k
                 power = ((aiT - 1.25f) / 0.45f).coerceIn(0f, 1f) * sliderOf(s.speedFrac)
@@ -4507,6 +4516,9 @@ class GameView(private val act: Activity) : View(act) {
     private val facePaint = Paint().also { it.isFilterBitmap = false; it.isAntiAlias = false }
     private val faceClip = android.graphics.Path()
 
+    /** When set, portraits are drawn mirrored, looking the other way. */
+    private var mirrored = false
+
     /** A player's round badge: a pixel portrait for a built-in player, initials for one the user made. */
     private fun avatar(c: Canvas, name: String, o: AiProfile, ax: Float, ay: Float, rad: Float) {
         val px = if (Face.has(o)) Face.pixels(o) else null
@@ -4546,6 +4558,7 @@ class GameView(private val act: Activity) : View(act) {
         faceClip.rewind()
         faceClip.addCircle(ax, ay, rad, android.graphics.Path.Direction.CW)
         c.clipPath(faceClip)
+        if (mirrored) c.scale(-1f, 1f, ax, ay)
         rect.set(ax - rad, ay - rad * 0.92f, ax + rad, ay + rad * 1.08f)
         c.drawBitmap(bmp, null, rect, facePaint)
         c.restore()
@@ -5299,7 +5312,24 @@ class GameView(private val act: Activity) : View(act) {
         }
         spinX = dx
         spinY = -dy
+        val low = lowSpin()
+        if (spinY < low) {
+            spinY = low
+            if (!lowTold) {
+                lowTold = true
+                toast(if (world.cueBehind(angle) == BEHIND_BALL) "A ball behind: raise the cue to screw" else "Cushion behind: raise the cue to screw")
+            }
+        }
     }
+
+    /**
+     * The lowest point on the cue ball, on the spin dial's scale, that the cue can reach as it is aimed and
+     * raised: with a cushion or a ball right behind the cue ball, a level cue cannot screw it.
+     */
+    private fun lowSpin(): Float = (world.lowestTop(angle, elev) / myCue.maxOffset()).coerceIn(-1f, 0f)
+
+    /** The notice that the cue cannot get down to screw has been given this turn. */
+    private var lowTold = false
 
     // ------------------------------------------------------------------ drawing
 
@@ -6204,7 +6234,8 @@ class GameView(private val act: Activity) : View(act) {
             stroke(0x40000000, 0.3f * u)
             c.drawCircle(sx, sy, 4.6f * u, p)
             fill(Pal.RED)
-            c.drawCircle(sx + spinX * 3.2f * u, sy - spinY * 3.2f * u, 1.1f * u, p)
+            val sy0 = if (aiTurn) spinY else max(spinY, lowSpin())
+            c.drawCircle(sx + spinX * 3.2f * u, sy - sy0 * 3.2f * u, 1.1f * u, p)
         }
     }
 
@@ -6502,7 +6533,10 @@ class GameView(private val act: Activity) : View(act) {
             val q = mid - s * inner
             val active = game.current == i && phase != Phase.OVER
             seatPanel(c, min(o, q), 2f * u, max(o, q), 11f * u, active)
+            // the right-hand player is mirrored, so that the two face each other across the bar
+            mirrored = i == 1
             seatAvatar(c, i, o + s * 4.9f * u, cy, 3.3f * u)
+            mirrored = false
             val align = if (i == 0) Paint.Align.LEFT else Paint.Align.RIGHT
             val nx = o + s * 9.4f * u
             val (name, size) = fitName(nameOf(i), room, 3.6f * u, 2.9f * u)
@@ -6665,7 +6699,9 @@ class GameView(private val act: Activity) : View(act) {
             val align = if (i == 0) Paint.Align.LEFT else Paint.Align.RIGHT
             // the player's portrait sits at the outer end, with the name beside it
             val av = 6.6f * u
+            mirrored = i == 1 && !game.snooker
             seatAvatar(c, i, if (i == 0) x0 + 5.2f * u else x1 - 5.2f * u, 6.5f * u, 3.3f * u)
+            mirrored = false
             val nx = if (i == 0) x0 + 2.5f * u + av else x1 - 2.5f * u - av
             txt(c, nameOf(i), nx, 5f * u, 3.5f * u, if (active) 0xFFFFD866.toInt() else Pal.alpha(Pal.TEXT, 150), align, true, nameW - 2f * u)
             val g = game.groups[i]
@@ -6912,12 +6948,23 @@ class GameView(private val act: Activity) : View(act) {
         c.drawCircle(cx, cy, br, p)
         p.shader = null
         val lim = spinLimit()
+        // the part of the ball the cue cannot reach, with a cushion or ball behind, is shaded
+        val low = lowSpin()
+        if (low > -1f) {
+            c.save()
+            faceClip.rewind()
+            faceClip.addCircle(cx, cy, br, android.graphics.Path.Direction.CW)
+            c.clipPath(faceClip)
+            fill(0x8C000000.toInt())
+            c.drawRect(cx - br, cy - low * lim, cx + br, cy + br, p)
+            c.restore()
+        }
         stroke(0x50000000, 0.3f * u)
         c.drawCircle(cx, cy, lim, p)
         c.drawLine(cx - lim, cy, cx + lim, cy, p)
         c.drawLine(cx, cy - lim, cx, cy + lim, p)
         fill(Pal.RED)
-        c.drawCircle(cx + spinX * lim, cy - spinY * lim, br * 0.13f, p)
+        c.drawCircle(cx + spinX * lim, cy - max(spinY, low) * lim, br * 0.13f, p)
 
         // side view: touch the cue and drag it up to raise it
         val bx = elevBallX()

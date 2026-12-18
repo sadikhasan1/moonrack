@@ -1,6 +1,7 @@
 package dev.rackrun.pool.core
 
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.sqrt
 
 import kotlin.random.Random
@@ -17,6 +18,10 @@ private val R: Float get() = Table.R
  * black). A game leaves the ones it does not use off the table, potted with pocket -2.
  */
 const val BALLS = 22
+
+/** What is right behind the cue ball, see [World.cueBehind]. */
+const val BEHIND_CUSHION = 1
+const val BEHIND_BALL = 2
 
 /** Takes ball [b] out of the game: off the table and never counted as potted into a pocket. */
 fun putAway(b: Ball) {
@@ -56,6 +61,10 @@ object Phys {
 
     /** Below the jump a raised cue bites: past [SWERVE_ELEV] side bends the ball harder, up to [SWERVE_MAX] times as hard at the jump angle. */
     const val SWERVE_ELEV = 0.38f
+    /** Room behind the cue ball, in ball radii, that a level cue needs to strike it low. */
+    const val CUE_ROOM = 3f
+    /** Cue elevation, in radians, that reaches down over a cushion or ball right behind the cue ball. */
+    const val SCREW_ELEV = 0.35f // 20 degrees
     const val SWERVE_MAX = 1.8f
     const val JUMP_MIN = 0.45f
     /** The fastest the ball can leave the cloth: about 15 cm of height, so a hard jump does not sail off the table. */
@@ -392,7 +401,58 @@ class World(val visual: Boolean = true) {
      * elevation in radians: striking down on the ball with side turns part of the sidespin into
      * spin about the line of travel, which makes the ball curve towards the side of the english.
      */
-    fun strike(angle: Float, speed: Float, side: Float, top: Float, elev: Float = 0f) {
+    /**
+     * What is right behind the cue ball, where the cue would be, looking back along [angle]: 0 nothing
+     * close, [BEHIND_CUSHION] or [BEHIND_BALL].
+     */
+    fun cueBehind(angle: Float): Int = behind(angle).second
+
+    /**
+     * The lowest the cue can strike the cue ball, as an offset below centre (negative), with the cue
+     * along [angle] raised by [elev]. With a cushion or a ball right behind the cue ball a level cue
+     * cannot get down to it: no screw, only centre ball or above, unless the butt is raised.
+     */
+    fun lowestTop(angle: Float, elev: Float): Float {
+        val (gap, what) = behind(angle)
+        if (what == 0) return -1f
+        val free = (gap / (Phys.CUE_ROOM * R) + elev / Phys.SCREW_ELEV).coerceIn(0f, 1f)
+        return -free
+    }
+
+    /** The room behind the cue ball along the line of the cue, from its surface, and what ends it. */
+    private fun behind(angle: Float): Pair<Float, Int> {
+        val c = balls[0]
+        val bx = -cos(angle)
+        val by = -sin(angle)
+        val room = Phys.CUE_ROOM * R
+        var gap = room
+        var what = 0
+        // the cushion noses are the edges of the table
+        fun wall(t: Float) {
+            if (t >= 0f && t - R < gap) { gap = max(0f, t - R); what = BEHIND_CUSHION }
+        }
+        if (bx < -1e-4f) wall(c.x / -bx)
+        if (bx > 1e-4f) wall((Table.W - c.x) / bx)
+        if (by < -1e-4f) wall(c.y / -by)
+        if (by > 1e-4f) wall((Table.H - c.y) / by)
+        for (i in 1 until BALLS) {
+            val o = balls[i]
+            if (o.potted) continue
+            val dx = o.x - c.x
+            val dy = o.y - c.y
+            val along = dx * bx + dy * by
+            if (along <= 0f) continue
+            val off = abs(dx * by - dy * bx)
+            if (off >= R) continue
+            val g = max(0f, along - sqrt(R * R - off * off) - R)
+            if (g < gap) { gap = g; what = BEHIND_BALL }
+        }
+        return gap to what
+    }
+
+    fun strike(angle: Float, speed: Float, side: Float, top0: Float, elev: Float = 0f) {
+        // the cue can only reach as low on the cue ball as what is behind it lets it
+        val top = max(top0, lowestTop(angle, elev))
         for (b in balls) {
             b.railHits = 0
             b.jawHits = 0
