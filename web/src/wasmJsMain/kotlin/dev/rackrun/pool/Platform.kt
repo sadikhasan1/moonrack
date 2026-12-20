@@ -44,7 +44,7 @@ internal fun dateText(ms: Long): String = jsDate(ms.toDouble())
 /** The owner's player names travel only with their own app build, never on the web. */
 internal fun localNames(act: Activity): String? = null
 internal fun appVersion(act: Activity): String? = WEB_VERSION
-const val WEB_VERSION = "1.7"
+const val WEB_VERSION = "1.7.1"
 
 /** Files of the game's own, such as saved replays, kept in the browser's local storage. */
 @OptIn(ExperimentalEncodingApi::class)

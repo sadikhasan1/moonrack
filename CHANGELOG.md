@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.1
+
+- **Support Moonrack.** A coffee cup beside the settings gear on the home screen, and a Support
+  Moonrack button in Settings, open a page where you can give something towards the game, if you
+  would like to. Moonrack stays free, with no ads.
+- **Max every stat shows in green.** With it on, the points the cue gets only offline are green on
+  the Cues screen.
+- **Your cue has a name of its own,** drawn at random, instead of My Cue.
+
 ## 1.7
 
 - **Play in the browser.** Moonrack runs at moonrack.sadikhasan.com, on a computer or a phone, and

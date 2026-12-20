@@ -5,13 +5,15 @@
 <h1 align="center">Moonrack</h1>
 
 <p align="center">
-  <b>Offline 8-ball, 9-ball and snooker for Android.</b><br>
+  <b>8-ball, 9-ball and snooker for Android and the browser.</b><br>
   A quiet room, a good table, and 63 opponents waiting for a game.<br>
-  No accounts. No ads. No coins. No internet needed.
+  No accounts. No ads. No coins. Plays offline, and online when you want it.
 </p>
 
 <p align="center">
   <a href="../../releases/latest"><b>Download the latest APK</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://moonrack.sadikhasan.com"><b>Play in the browser</b></a>
   &nbsp;·&nbsp;
   <a href="https://www.supportkori.com/sadikhasan">☕ <b>Support Moonrack</b></a>
 </p>
@@ -24,7 +26,8 @@
 
 Most phone pool games want you online, logged in and spending. Moonrack is the opposite: you
 open it and you are at the table. The whole game is just over 1 MB, and nothing about you or your
-games leaves your phone. The network is used only to play a friend in the same room, phone to phone.
+games leaves your device. The network is used only when you play someone else: a friend in the same
+room, phone to phone, or a game online, where all that is sent is a made-up name and the shots.
 
 What it spends its effort on instead is the game itself: balls that roll, skid, bank and
 curve the way they should, opponents who each play in their own way, and a room that reacts
@@ -126,6 +129,7 @@ Pick a game and an opponent, then press **Play**. The rest is one tap away:
 | On the home screen | What is there |
 |---|---|
 | **With friends** | Two players on one phone, two phones in the same room, or a tournament. |
+| **Play online** | A friend by a short code, or a random opponent at 8-ball. |
 | **Practice** | Drills for each game, or the table to yourself. |
 | **Watch** | Choose two computer players and watch them settle it, or open your saved replays. |
 | **Cues** | The cue workshop. |
@@ -155,6 +159,14 @@ goes straight to the position it leaves you.
 One phone hosts and the other joins. On the same Wi-Fi the game is found by itself; with no Wi-Fi,
 use Bluetooth between two paired phones. You watch your friend line up, and their shot plays out on
 your table. Both phones need the same version of Moonrack.
+
+### Play online
+
+Play a friend anywhere: one of you makes a game and reads out its short code, the other types it in.
+Or find a random opponent at 8-ball. The app and the browser play each other. Each shot has 60
+seconds on the clock, plus the cue's own extra time, and at the end either player can ask for a
+rematch. Online you go by a made-up name, which you can change or shuffle. Both players need the
+same version of Moonrack.
 
 ### Tournament
 
@@ -216,7 +228,10 @@ cue plays within its 26 points.
 2. Open it on your phone. Android will ask you to allow installs from your browser or file
    manager; allow it once.
 
-Needs Android 8.0 or newer. Plays in landscape. Android asks about nearby devices only if you choose
+Or play in the browser at [moonrack.sadikhasan.com](https://moonrack.sadikhasan.com), on a
+computer or a phone. It can be installed from the browser and then plays offline too.
+
+The app needs Android 8.0 or newer. Plays in landscape. Android asks about nearby devices only if you choose
 Bluetooth play.
 
 ## Build it yourself
@@ -225,11 +240,11 @@ Bluetooth play.
 ./gradlew :app:assembleRelease
 ```
 
-The APK is written to `app/build/outputs/apk/release/`. To run the tests:
-`./gradlew :app:testDebugUnitTest`.
+The APK is written to `app/build/outputs/apk/release/`. The browser version is built with
+`./gradlew :web:site`, into `web/build/site/`. To run the tests: `./gradlew :core:jvmTest`.
 
 Moonrack is plain Kotlin drawn on a single custom view, with no third-party libraries, so
-the project builds with nothing but the Android SDK.
+the app builds with nothing but the Android SDK, and the browser version with nothing but Gradle.
 
 ## Support Moonrack
 
