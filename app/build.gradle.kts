@@ -44,6 +44,9 @@ android {
     // -Ppublic, the build is the public one.
     val localAssets = rootProject.file("local/assets")
     if (!publicBuild && localAssets.isDirectory) sourceSets.getByName("main").assets.srcDir(localAssets)
+    // The game's screens (ui/) are shared with the browser version, which builds them against its own
+    // stand-ins for the few Android classes they use.
+    sourceSets.getByName("main").kotlin.srcDir(rootProject.file("ui"))
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -43,7 +43,6 @@ import dev.rackrun.pool.core.Sound
 import dev.rackrun.pool.core.Table
 import dev.rackrun.pool.core.Trace
 import dev.rackrun.pool.core.World
-import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -72,11 +71,7 @@ class GameView(private val act: Activity) : View(act) {
      * script), which is applied to the roster here. Such a build is for private use and has no
      * credits screen; the public one has none of this and shows it.
      */
-    private val localBuild: Boolean = try {
-        act.assets.open("players.txt").bufferedReader().use { AiProfile.applyNames(it.readText()) } > 0
-    } catch (e: java.io.IOException) {
-        false
-    }
+    private val localBuild: Boolean = (localNames(act)?.let { AiProfile.applyNames(it) } ?: 0) > 0
     private val sfx = Sfx(act).also { it.enabled = store.sound }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tp = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -137,7 +132,7 @@ class GameView(private val act: Activity) : View(act) {
     /** A plain pale wooden cue for the side views of the cue's angle: it shows on the dark panel whatever cue is in play. */
     private val woodCue = CueConfig("Wood", 5, 5, 5, 5, 0xFFE2C48D.toInt(), 0xFFC99A5B.toInt(), 0xFFB07F45.toInt(), 0xFFF0DDB0.toInt(), 0)
     /** The recorded path being shown, if the shot has one, the frames of it shown so far and the time into it. */
-    private var rpBuf: java.nio.ByteBuffer? = null
+    private var rpBuf: DataIn? = null
     private var rpFrames = 0
     private var rpPlay = 0f
     private var rpAuto = false
@@ -145,7 +140,7 @@ class GameView(private val act: Activity) : View(act) {
     private var viewing = false
     private var viewTitle = ""
 
-    private class Saved(val file: java.io.File, val title: String)
+    private class Saved(val folder: String, val file: String, val title: String)
 
     private var saved = listOf<Saved>()
     /** Which list the Replays screen shows: 0 saved games, 1 saved shots. */
@@ -705,7 +700,7 @@ class GameView(private val act: Activity) : View(act) {
         rpT = 0f
         rpStruck = false
         rpIdle = 0f
-        rpBuf = sh.track?.let { java.nio.ByteBuffer.wrap(it) }
+        rpBuf = sh.track?.let { DataIn(it) }
         rpFrames = 0
         rpPlay = 0f
         acc = 0f
@@ -731,8 +726,7 @@ class GameView(private val act: Activity) : View(act) {
         val ly = IntArray(BALLS) { qy(w.balls[it].y) }
         val lz = IntArray(BALLS) { qz(w.balls[it].z) }
         val lp = IntArray(BALLS) { if (w.balls[it].potted) w.balls[it].pocket + 1 else 0 }
-        val bytes = java.io.ByteArrayOutputStream()
-        val o = java.io.DataOutputStream(bytes)
+        val o = DataOut()
         w.strike(sh.angle, sh.speed, sh.side, sh.top, sh.elev)
         var frame = 0
         while (true) {
@@ -750,7 +744,7 @@ class GameView(private val act: Activity) : View(act) {
                 lp[k] = if (b.potted) b.pocket + 1 else 0
                 o.writeShort(lx[k]); o.writeShort(ly[k]); o.writeByte(lz[k]); o.writeByte(lp[k])
             }
-            java.util.Arrays.fill(loudest, 0f)
+            loudest.fill(0f)
             for (s in w.sounds) if (s.vol > loudest[s.type]) loudest[s.type] = s.vol
             w.sounds.clear()
             o.writeByte(loudest.count { it > 0f })
@@ -762,11 +756,11 @@ class GameView(private val act: Activity) : View(act) {
             for (k in 0 until 4) w.step(Phys.TICK)
             frame++
         }
-        return bytes.toByteArray()
+        return o.toByteArray()
     }
 
     /** Shows the next recorded frame on the replay table. */
-    private fun trackFrame(buf: java.nio.ByteBuffer) {
+    private fun trackFrame(buf: DataIn) {
         val w = rpWorld
         w.time = shots[replay].before.time + rpFrames / 60f
         val wide = shots[replay].wide
@@ -895,7 +889,8 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     /** Saved games live in one folder and individually saved shots in another; each keeps its newest [MAX_SAVED]. */
-    private fun replayDir(single: Boolean = false) = java.io.File(context.filesDir, if (single) "replays/shots" else "replays").also { it.mkdirs() }
+    private fun replayDir(single: Boolean = false) = if (single) "replays/shots" else "replays"
+    private val files = Files(act)
 
     /** Writes the frame just played to a file. */
     private fun saveGame(title: String) = saveShots(title, shots, false)
@@ -903,8 +898,8 @@ class GameView(private val act: Activity) : View(act) {
     private fun saveShots(title: String, shots: List<Shot>, single: Boolean): Boolean {
         if (shots.isEmpty()) return false
         try {
-            val f = java.io.File(replayDir(single), "${System.currentTimeMillis()}.rr")
-            java.io.DataOutputStream(java.io.BufferedOutputStream(f.outputStream())).use { o ->
+            val o = DataOut()
+            run {
                 o.writeInt(3)
                 o.writeUTF(title)
                 o.writeInt(if (Table.snooker) 1 else 0)
@@ -927,8 +922,9 @@ class GameView(private val act: Activity) : View(act) {
                     o.write(tr)
                 }
             }
-            val all = replayDir(single).listFiles { x -> x.name.endsWith(".rr") }?.sortedByDescending { it.name } ?: return true
-            for (old in all.drop(MAX_SAVED)) old.delete()
+            if (!files.write(replayDir(single), "${nowMillis()}.rr", o.toByteArray())) return false
+            val all = files.list(replayDir(single)).filter { it.endsWith(".rr") }.sortedDescending()
+            for (old in all.drop(MAX_SAVED)) files.delete(replayDir(single), old)
             return true
         } catch (e: Exception) {
             // saving a replay is a convenience; the game carries on without it
@@ -945,19 +941,19 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     private fun loadSavedList() {
-        val fmt = java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.getDefault())
         val out = ArrayList<Saved>()
-        val all = replayDir(savedTab == 1).listFiles { x -> x.name.endsWith(".rr") }?.sortedByDescending { it.name } ?: emptyList()
+        val dir = replayDir(savedTab == 1)
+        val all = files.list(dir).filter { it.endsWith(".rr") }.sortedDescending()
         for (f in all.take(MAX_SAVED)) {
             try {
-                java.io.DataInputStream(java.io.BufferedInputStream(f.inputStream())).use { i ->
+                (files.read(dir, f) ?: continue).let { DataIn(it) }.let { i ->
                     val ver = i.readInt()
-                    if (ver !in 1..3) return@use
+                    if (ver !in 1..3) return@let
                     val title = i.readUTF()
                     if (ver >= 3) i.readInt()
                     val n = i.readInt()
-                    val time = f.name.removeSuffix(".rr").toLongOrNull() ?: f.lastModified()
-                    out += Saved(f, "${fmt.format(java.util.Date(time))}   $title" + if (savedTab == 0) "   ($n shots)" else "")
+                    val time = f.removeSuffix(".rr").toLongOrNull() ?: 0L
+                    out += Saved(dir, f, "${dateText(time)}   $title" + if (savedTab == 0) "   ($n shots)" else "")
                 }
             } catch (e: Exception) {
             }
@@ -972,7 +968,7 @@ class GameView(private val act: Activity) : View(act) {
     private fun watchSaved(sv: Saved) {
         val list = ArrayList<Shot>()
         try {
-            java.io.DataInputStream(java.io.BufferedInputStream(sv.file.inputStream())).use { i ->
+            DataIn(files.read(sv.folder, sv.file) ?: throw IllegalStateException("gone")).let { i ->
                 val ver = i.readInt()
                 i.readUTF()
                 // saves before snooker are pool, with 16 balls
@@ -1089,7 +1085,7 @@ class GameView(private val act: Activity) : View(act) {
                 while (buf.hasRemaining() && rpFrames / 60f <= rpPlay && n++ < 8) trackFrame(buf)
             } catch (e: RuntimeException) {
                 // a damaged recording stops where it breaks
-                buf.position(buf.limit())
+                buf.skipToEnd()
             }
             rpPlay += dt
         } else if (rpStruck) {
@@ -1109,7 +1105,7 @@ class GameView(private val act: Activity) : View(act) {
             }
         } else rpIdle = 0f
         if (rpWorld.sounds.isNotEmpty()) {
-            java.util.Arrays.fill(loudest, 0f)
+            loudest.fill(0f)
             for (s in rpWorld.sounds) if (s.vol > loudest[s.type]) loudest[s.type] = s.vol
             for (t in loudest.indices) if (loudest[t] > 0f) sfx.play(t, loudest[t])
             rpWorld.sounds.clear()
@@ -1224,7 +1220,10 @@ class GameView(private val act: Activity) : View(act) {
     private fun clockText(t: Float): String {
         val m = (t / 60f).toInt()
         val sec = t - m * 60
-        return "%d:%04.1f".format(m, sec)
+        // as "%d:%04.1f": tenths, and the seconds two digits wide
+        val tenths = (sec * 10f).roundToInt()
+        val s = "${tenths / 10}.${tenths % 10}"
+        return "$m:" + s.padStart(4, '0')
     }
 
     private fun ballName(id: Int): String = when {
@@ -1510,7 +1509,7 @@ class GameView(private val act: Activity) : View(act) {
         nbStatus = ""
         if (screen == Screen.GAME) leaveGame()
         screen = Screen.NEARBY
-        val mine = try { act.packageManager.getPackageInfo(act.packageName, 0).versionName } catch (e: Exception) { null }
+        val mine = appVersion(act)
         val who = name.trim().take(20).ifBlank { "Your friend" }
         val which = if (theirs < Net.VERSION) "an older" else "a newer"
         AlertDialog.Builder(act)
@@ -2462,7 +2461,7 @@ class GameView(private val act: Activity) : View(act) {
         }
         tapAimed = false
         giveUp = false
-        power = 0f
+        power = restPower()
         spinX = 0f
         spinY = 0f
         lowTold = false
@@ -2529,30 +2528,15 @@ class GameView(private val act: Activity) : View(act) {
     /** Whether the last shot played was the computer's. */
     private var lastByAi = false
 
-    private val vibrator: android.os.Vibrator? = try {
-        if (Build.VERSION.SDK_INT >= 31) act.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
-        else @Suppress("DEPRECATION") act.getSystemService(android.os.Vibrator::class.java)
-    } catch (e: Exception) {
-        null
-    }
+    private val buzzer = Buzzer(act)
 
     /** A vibration: [BUZZ_TICK] for a notch of the fine-aim wheel, [BUZZ_SHOT] for a shot, [BUZZ_TURN] when it is the player's turn. */
-    private fun buzz(kind: Int) {
-        val v = vibrator ?: return
-        if (!v.hasVibrator()) return
-        try {
-            val e = when (kind) {
-                BUZZ_TICK -> if (Build.VERSION.SDK_INT >= 29) android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_TICK)
-                    else android.os.VibrationEffect.createOneShot(8, 60)
-                BUZZ_SHOT -> if (Build.VERSION.SDK_INT >= 29) android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_CLICK)
-                    else android.os.VibrationEffect.createOneShot(20, 150)
-                else -> android.os.VibrationEffect.createOneShot(450, android.os.VibrationEffect.DEFAULT_AMPLITUDE)
-            }
-            v.vibrate(e)
-        } catch (e: Exception) {
-            // a phone that will not vibrate just stays still
-        }
+    private fun buzz(kind: Int) = when (kind) {
+        BUZZ_TICK -> buzzer.tick()
+        BUZZ_SHOT -> buzzer.shot()
+        else -> buzzer.long()
     }
+
 
     private fun aimAtNearest() {
         val c = world.balls[0]
@@ -2580,7 +2564,7 @@ class GameView(private val act: Activity) : View(act) {
         }
         if (game.needsCall(world) && game.calledPocket < 0) {
             toast(if (game.onEight(world)) "Tap a pocket to call the 8-ball" else "Tap the pocket you are playing for")
-            power = 0f
+            if (!mouse) power = 0f
             return
         }
         val cue = myCue
@@ -3304,7 +3288,7 @@ class GameView(private val act: Activity) : View(act) {
         // One sound of each kind per frame, the loudest: a break makes dozens of contacts at once, and
         // playing them all overloads the phone's mixer until the audio breaks up.
         if (world.sounds.isNotEmpty()) {
-            java.util.Arrays.fill(loudest, 0f)
+            loudest.fill(0f)
             for (s in world.sounds) if (s.vol > loudest[s.type]) loudest[s.type] = s.vol
             for (t in loudest.indices) if (loudest[t] > 0f) sfx.play(t, loudest[t])
             world.sounds.clear()
@@ -3551,6 +3535,27 @@ class GameView(private val act: Activity) : View(act) {
             card(c, x + w - 11f * u, 5f * u, 11f * u, 11f * u, held)
             gear(c, x + w - 5.5f * u, 10.5f * u, 3.4f * u, Pal.TEXT, Pal.PANEL_HI)
         }) { setTab = TAB_MATCH; screen = Screen.SETTINGS }
+        apkLink?.let { url ->
+            // the browser on an Android phone: the app itself is a download away
+            tp.typeface = Pal.bold
+            tp.textSize = 3.4f * u
+            val label = "Get the app"
+            val bw = tp.measureText(label) + 12f * u
+            val bx = x + w - 11f * u - gap - bw
+            art(bx, 5f * u, bw, 11f * u, { c, held ->
+                card(c, bx, 5f * u, bw, 11f * u, held)
+                // a down arrow into a tray
+                val ax = bx + 4.6f * u
+                stroke(Pal.GOLD, 0.55f * u)
+                p.strokeCap = Paint.Cap.ROUND
+                c.drawLine(ax, 7.6f * u, ax, 12f * u, p)
+                c.drawLine(ax - 1.7f * u, 10.3f * u, ax, 12f * u, p)
+                c.drawLine(ax + 1.7f * u, 10.3f * u, ax, 12f * u, p)
+                c.drawLine(ax - 2.2f * u, 13.4f * u, ax + 2.2f * u, 13.4f * u, p)
+                p.strokeCap = Paint.Cap.BUTT
+                txt(c, label, bx + 8.4f * u, 11.7f * u, 3.4f * u, Pal.TEXT)
+            }) { act.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+        }
 
         // the game for everything below: tap to switch
         val gw = (w - 2f * gap) / 3f
@@ -5135,6 +5140,69 @@ class GameView(private val act: Activity) : View(act) {
      */
     private fun onWheel(x: Float): Boolean = if (tall) x > stripL() - 1.5f * u else x > ox + (Table.W + TableArt.RAIL) * sc
 
+    /**
+     * Set by the browser for a mouse, which plays differently from a finger: the right button aims, the
+     * wheel is the fine aim, letting go of the power bar keeps the power, and a double click shoots.
+     */
+    var mouse = false
+
+    /** Set by the browser on an Android phone: where the app's APK downloads from. */
+    var apkLink: String? = null
+
+    /** With a mouse the power bar is a slider: the cue's tip goes to where it is clicked or dragged. */
+    private fun powerAtY(y: Float): Float {
+        val r = powerRect
+        val tt = r.top + 2.2f * u
+        val tb = r.bottom - 8f * u
+        return ((y - tt - 1.2f * u) / ((tb - tt) * 0.56f)).coerceIn(0f, MAX_POWER)
+    }
+
+    /** With a mouse each player's cue keeps the power they last shot with, from halfway at the start. */
+    private val keptPower = floatArrayOf(0.5f, 0.5f)
+
+    /** Where the cue rests at the start of a turn: with a mouse, where that player last left it. */
+    private fun restPower(): Float = if (mouse && !aiTurn && lag < 0) keptPower[game.current.coerceIn(0, 1)] else 0f
+
+    private fun mouseCanAim(): Boolean =
+        screen == Screen.GAME && !paused && phase == Phase.AIM && !aiTurn && replay < 0 && lag < 0 && rush < 0 && !spinOpen
+
+    /** The right button, pressed or dragged: points the cue at the mouse. */
+    fun mouseAim(x: Float, y: Float) {
+        if (!mouseCanAim() || touchMode == T_CUE) return
+        val c = world.balls[0]
+        angle = atan2(y - (oy + c.y * sc), x - (ox + c.x * sc))
+        tapAimed = true
+        invalidate()
+    }
+
+    /** The wheel: fine aim, by [notches] (one click of a wheel is about one). */
+    fun mouseWheel(notches: Float) {
+        if (screen == Screen.OPPONENTS && oppDetail < 0) {
+            // the list of players scrolls, a card's height every few clicks
+            oppScroll = (oppScroll + notches * 6f * u).coerceIn(0f, oppMaxScroll())
+            invalidate()
+            return
+        }
+        if (!mouseCanAim()) return
+        val dy = notches * 1.2f * u
+        angle += dy / u * 0.0012f
+        turnWheel(dy)
+        invalidate()
+    }
+
+    /** A double click: takes the shot at the power set on the bar. */
+    fun mouseShoot() {
+        if (screen != Screen.GAME || paused || phase != Phase.AIM || aiTurn || replay >= 0 || rush >= 0) return
+        if (power <= 0.03f) {
+            toast("Click the power bar to set the power, then double-click")
+            return
+        }
+        if (lag < 0) keptPower[game.current.coerceIn(0, 1)] = power
+        spinOpen = false
+        shoot()
+        invalidate()
+    }
+
     private fun gameDown(x: Float, y: Float) {
         if (paused) {
             // a touch anywhere off the pause menu's buttons carries on with the game
@@ -5151,7 +5219,7 @@ class GameView(private val act: Activity) : View(act) {
             // during the lag only the power bar is live: the shot is straight down the table
             if (lag == 2) lagDone() else if (phase == Phase.AIM && !aiTurn && x < powerRect.right + 2f * u) {
                 touchMode = T_POWER
-                power = 0f
+                power = if (mouse) powerAtY(y) else 0f
             }
             return
         }
@@ -5175,7 +5243,7 @@ class GameView(private val act: Activity) : View(act) {
         when {
             x < powerRect.right + 2f * u -> {
                 touchMode = T_POWER
-                power = 0f
+                power = if (mouse) powerAtY(y) else 0f
             }
             onWheel(x) -> touchMode = T_WHEEL
             game.ballInHand && hypot(x - cx, y - cy) < max(2.4f * Table.R * sc, 5f * u) -> touchMode = T_CUE
@@ -5190,6 +5258,8 @@ class GameView(private val act: Activity) : View(act) {
                         }
                     }
                 }
+                // with a mouse, the left button on the table does nothing: the right button aims
+                if (mouse) return
                 // aiming starts only from a touch on the table itself, rails included; anywhere else is ignored
                 val m = TableArt.RAIL * sc
                 if (x < ox - m || x > ox + Table.W * sc + m || y < oy - m || y > oy + Table.H * sc + m) return
@@ -5205,7 +5275,7 @@ class GameView(private val act: Activity) : View(act) {
             T_SPIN -> setSpin(x, y, spinLimit())
             T_ELEV -> setElev(x, y)
             // dragging down half the screen is 100%; a little further reaches 120%
-            T_POWER -> power = ((y - downY) / (vh * 0.5f)).coerceIn(0f, MAX_POWER)
+            T_POWER -> power = if (mouse) powerAtY(y) else ((y - downY) / (vh * 0.5f)).coerceIn(0f, MAX_POWER)
             T_WHEEL -> {
                 angle += (y - lastY) / u * 0.0012f
                 turnWheel(y - lastY)
@@ -5228,7 +5298,8 @@ class GameView(private val act: Activity) : View(act) {
 
     private fun gameUp(x: Float, y: Float) {
         when (touchMode) {
-            T_POWER -> if (power > 0.03f) {
+            // a mouse keeps the power it set: the shot waits for a double click
+            T_POWER -> if (mouse) Unit else if (power > 0.03f) {
                 spinOpen = false
                 shoot()
             } else power = 0f
@@ -6001,7 +6072,7 @@ class GameView(private val act: Activity) : View(act) {
                 world.trace(angle, speedFrac(pw) * cue.maxSpeed(), spinX * cue.maxOffset(), spinY * cue.maxOffset(), elev, 0f, fan, true)
                 // a hit too soft to reach a cushion adds no light
                 fanN[k] = if (fan.stopped) 0 else fan.n
-                System.arraycopy(fan.pts, 0, fanPts[k], 0, fan.n * 2)
+                fan.pts.copyInto(fanPts[k], 0, 0, fan.n * 2)
                 for (i in 0 until fan.n) fanR = max(fanR, hypot(ox + fan.pts[i * 2] * sc - fx, oy + fan.pts[i * 2 + 1] * sc - fy))
             }
             p.style = Paint.Style.FILL
