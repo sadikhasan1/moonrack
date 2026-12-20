@@ -20,6 +20,7 @@ import android.view.WindowInsets
 import android.widget.EditText
 import dev.rackrun.pool.core.BEHIND_BALL
 import dev.rackrun.pool.core.Ai
+import dev.rackrun.pool.core.AiJob
 import dev.rackrun.pool.core.AiProfile
 import dev.rackrun.pool.core.AiShot
 import dev.rackrun.pool.core.BALLS
@@ -1469,6 +1470,23 @@ class GameView(private val act: Activity) : View(act) {
         var aimX = 0f
         var aimY = 0f
         var aimLast = ""
+        /** Set when nobody else was waiting for a random game: the opponent is played here. */
+        var stand: Stand? = null
+    }
+
+    /**
+     * The other player of a random game when nobody else was waiting: a computer player behind a
+     * made-up name, playing at a person's pace. It speaks over a link like anyone online, through [say].
+     */
+    private class Stand(val prof: AiProfile, val say: (String) -> Unit) {
+        var token = 0
+        var plan: AiShot? = null
+        var t = 0f
+        var thinkFor = 0f
+        var from = 0f
+        var look = 0f
+        var lastAim = 0f
+        var sent = false
     }
 
     private var net: NetGame? = null
@@ -1736,6 +1754,8 @@ class GameView(private val act: Activity) : View(act) {
                     if (simBusy()) return@btn
                     onStatus = ""
                     onState = 4
+                    onWaitFrom = clock
+                    onStandAfter = STAND_AFTER
                     o.random()
                 }
                 4 -> btn(x, bottom - pad - 11f * u, w, 11f * u, "Stop looking") { o.stop(); onState = 0 }
@@ -1788,6 +1808,7 @@ class GameView(private val act: Activity) : View(act) {
         val bottom = nbLay[3]
         val pad = 3.5f * u
         if (onCopied > 0f) { onCopied -= 1f / 60f; invalidate() }
+        if (onState == 4 && clock - onWaitFrom > onStandAfter) post { if (onState == 4) startStandIn() }
         for (k in 0..1) {
             val x = nbLay[0] + k * (cw + 4f * u)
             val idle = (onState in 1..3 && k == 1) || (onState == 4 && k == 0)
@@ -2682,6 +2703,7 @@ class GameView(private val act: Activity) : View(act) {
             aiT = 0f
             aiThinkFor = 0f
             net?.shotQueue?.removeFirstOrNull()?.let { aiShot = remoteShot(it) }
+            net?.stand?.let { standTurn(it) }
         } else if (aiTurn && game.hopeless(world)) {
             // too far behind to win it: a moment to look the table over, then they give the frame up
             phase = Phase.AI_THINK
@@ -2703,14 +2725,10 @@ class GameView(private val act: Activity) : View(act) {
             // A hard shot can go slightly wrong, but for each player only once in a frame.
             val who = g.current.coerceIn(0, 1)
             val slips = !slipDone[who]
-            thread(isDaemon = true) {
-                val r = Random(System.nanoTime())
-                val s = dramatic(Ai.think(snap, g, prof.cue, prof, r, slips), prof, snap, g, r)
-                post {
-                    if (token == aiToken) {
-                        aiShot = s
-                        if (s.slipped) slipDone[who] = true
-                    }
+            planShot(snap, g, prof, slips) { s ->
+                if (token == aiToken) {
+                    aiShot = s
+                    if (s.slipped) slipDone[who] = true
                 }
             }
         } else {
@@ -2813,6 +2831,95 @@ class GameView(private val act: Activity) : View(act) {
      * firm, and only when playing the harder hit out on a copy of the table still pots everything the
      * planned shot potted without losing the cue ball. Runs on the thinking thread.
      */
+    /** A computer player's shot for the table [snap], thought over away from the screen and handed to [done] on it. */
+    private fun planShot(snap: World, g: EightBall, prof: AiProfile, slips: Boolean, done: (AiShot) -> Unit) {
+        if (thinkElsewhere()) {
+            // the browser: thought over in a worker, so the page goes on moving; without one, here
+            val seed = rng.nextLong()
+            aiElsewhere(AiJob.encode(snap, g, playerKey(prof), slips, seed)) { line ->
+                val planned = line?.let { runCatching { AiJob.shot(it) }.getOrNull() } ?: Ai.think(snap, g, prof.cue, prof, Random(seed), slips)
+                val s = dramatic(planned, prof, snap, g, Random(seed xor 0x5DEECE66DL))
+                post { done(s) }
+            }
+        } else thread(isDaemon = true) {
+            val r = Random(System.nanoTime())
+            val s = dramatic(Ai.think(snap, g, prof.cue, prof, r, slips), prof, snap, g, r)
+            post { done(s) }
+        }
+    }
+
+    /** A random game's other player, when it is played here: their turn begins, see [Stand]. */
+    private fun standTurn(st: Stand) {
+        val token = ++aiToken
+        st.token = token
+        st.plan = null
+        st.t = 0f
+        st.sent = false
+        st.lastAim = 0f
+        st.from = angle
+        st.look = angle + (rng.nextFloat() * 2f - 1f) * 0.8f
+        // a person's while over the shot, and a quicker one for the break
+        var think = if (game.breakShot) 1.5f + rng.nextFloat() * 2f else 2.2f + rng.nextFloat() * 4.5f
+        if (shotClock > 0) think = min(think, timeLeft - 3f)
+        st.thinkFor = max(1.2f, think)
+        val who = game.current.coerceIn(0, 1)
+        planShot(world.copy(), game, st.prof, !slipDone[who]) { s ->
+            if (st.token == aiToken && net?.stand === st) {
+                st.plan = s
+                if (s.slipped) slipDone[who] = true
+            }
+        }
+    }
+
+    /** Their cue goes over as anyone's does online: it looks the table over, settles on the shot, and is drawn back. */
+    private fun standTick(st: Stand, dt: Float) {
+        if (st.sent) return
+        st.t += dt
+        val s = st.plan
+        val k = st.t / st.thinkFor
+        fun toward(a: Float, b: Float, f: Float) = a + wrap(b - a) * f
+        val aim = if (k < 0.35f) toward(st.from, st.look, ease(k / 0.35f))
+        else toward(st.look, s?.angle ?: st.look, ease(((k - 0.35f) / 0.45f).coerceIn(0f, 1f)))
+        val pull = if (s == null || k < 0.7f) 0f else sliderOf(s.speedFrac) * ease(((k - 0.7f) / 0.2f).coerceIn(0f, 1f))
+        val off = st.prof.cue.maxOffset()
+        val sx = if (s == null || k < 0.6f) 0f else s.side / off
+        val sy = if (s == null || k < 0.6f) 0f else s.top / off
+        if (clock - st.lastAim > 0.12f) {
+            st.lastAim = clock
+            st.say(Net.aim(aim, pull, sx, sy))
+        }
+        if (s != null && k >= 1f) {
+            st.sent = true
+            st.say(Net.shot(Net.Shot(s.angle, s.speedFrac, s.side, s.top, s.elev, s.place, s.cueX, s.cueY, s.pocket)))
+        }
+    }
+
+    /** Nobody else was waiting for a random game: a player is found here, and the game goes on as any online. */
+    private fun startStandIn() {
+        online?.stop()
+        onState = 0
+        onStatus = ""
+        val pool = AiProfile.ROSTER.take(AiProfile.BUILT_IN).filter { it.overall in 78..92 }.ifEmpty { AiProfile.ROSTER.take(AiProfile.BUILT_IN) }
+        val prof = pool[rng.nextInt(pool.size)]
+        val hello = Net.Hello(NetNames.random(rng), Face.random(rng), CueConfig.COLORS[rng.nextInt(CueConfig.COLORS.size)], prof.cue)
+        // what this side says is for nobody; what the other player says comes through say
+        val (l, say) = loopLink { }
+        connected(l, true, random = true)
+        net?.stand = Stand(prof, say)
+        say(Net.hello(hello))
+    }
+
+    /** When the search for a random opponent began, and how long it waits for someone before one is found here. */
+    private var onWaitFrom = 0f
+    private var onStandAfter = 0f
+
+    /** A computer player as a job for [AiJob] carries them. */
+    private fun playerKey(prof: AiProfile): String {
+        val i = AiProfile.ROSTER.indexOf(prof)
+        return if (i in 0 until AiProfile.BUILT_IN) AiJob.builtIn(i)
+        else store.custom.getOrNull(i - AiProfile.BUILT_IN)?.let { AiJob.made(it) } ?: AiJob.builtIn(0)
+    }
+
     private fun dramatic(s: AiShot, prof: AiProfile, snap: World, g: EightBall, r: Random): AiShot {
         val hitter = prof.has(AiProfile.PERK_POWER)
         val breaking = g.breakShot
@@ -3547,11 +3654,16 @@ class GameView(private val act: Activity) : View(act) {
                         }
                         // theirs: wait for their phone's table, and take it as it is
                         n.stateQueue.isNotEmpty() -> takeState()
-                        else -> n.waiting = true
+                        else -> {
+                            // played here: their table is this one
+                            if (!n.waiting) n.stand?.let { it.say(Net.state(world)) }
+                            n.waiting = true
+                        }
                     }
                 }
             }
             Phase.AI_THINK -> {
+                net?.stand?.let { if (remoteTurn) standTick(it, dt) }
                 aiT += dt
                 timeLeft -= dt
                 val s = aiShot
@@ -7652,6 +7764,8 @@ class GameView(private val act: Activity) : View(act) {
         const val RP_CARD = 26.5f
         const val MAX_ELEV = 0.87f
         const val MAKER_NAME = "Sadik Hasan"
+        /** Seconds a random game waits for someone else before its other player is found here: see [Stand]. */
+        const val STAND_AFTER = 90f
         const val MAKER_GITHUB = "https://github.com/sadikhasan1"
         const val MAKER_LINKEDIN = "https://www.linkedin.com/in/sadik-hasan/"
         const val MAKER_SITE = "https://sadikhasan.com"

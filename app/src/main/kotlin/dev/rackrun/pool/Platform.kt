@@ -13,6 +13,30 @@ import java.io.File
 /** Runs [block] on a thread of its own. */
 internal fun thread(isDaemon: Boolean = false, block: () -> Unit) = kotlin.concurrent.thread(isDaemon = isDaemon, block = block)
 
+/**
+ * A link whose far end is in this app: lines sent on it go to [heard], and the function given back
+ * puts a line on it as if it had come from the other end.
+ */
+internal fun loopLink(heard: (String) -> Unit): Pair<dev.rackrun.pool.core.Link, (String) -> Unit> {
+    val pin = java.io.PipedInputStream(1 shl 16)
+    val pout = java.io.PipedOutputStream(pin)
+    val out = object : java.io.OutputStream() {
+        private val buf = java.io.ByteArrayOutputStream()
+        override fun write(b: Int) {
+            if (b == '\n'.code) { heard(buf.toString("UTF-8")); buf.reset() } else buf.write(b)
+        }
+    }
+    // the far end writes from a thread that stays alive, as a pipe wants
+    val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "loop-link").also { it.isDaemon = true } }
+    val link = dev.rackrun.pool.core.Link(pin, out, java.io.Closeable { writer.execute { try { pout.close() } catch (e: Exception) {} } })
+    val say: (String) -> Unit = { line -> writer.execute { try { pout.write((line + "\n").toByteArray(Charsets.UTF_8)); pout.flush() } catch (e: Exception) {} } }
+    return link to say
+}
+
+/** The app thinks for its computer players on a thread of its own: see [thread]. */
+internal fun thinkElsewhere(): Boolean = false
+internal fun aiElsewhere(job: String, done: (String?) -> Unit) = done(null)
+
 internal fun nowMillis(): Long = System.currentTimeMillis()
 
 /** A date and time as the replay list shows it, such as "18 Dec 14:05". */

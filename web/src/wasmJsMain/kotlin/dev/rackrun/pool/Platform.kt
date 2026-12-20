@@ -23,6 +23,21 @@ private fun jsKeys(prefix: String): String = js("Object.keys(localStorage).filte
  */
 internal fun thread(isDaemon: Boolean = false, block: () -> Unit) = jsLater(block)
 
+/**
+ * A link whose far end is in this page: lines sent on it go to [heard], and the function given back
+ * puts a line on it as if it had come from the other end.
+ */
+internal fun loopLink(heard: (String) -> Unit): Pair<dev.rackrun.pool.core.Link, (String) -> Unit> {
+    val link = dev.rackrun.pool.core.Link({ line -> jsLater { heard(line) } }, {})
+    return link to { line -> jsLater { link.receive(line) } }
+}
+
+/** In the browser the computer player thinks in a worker (ai.js), so the page keeps moving. */
+internal fun thinkElsewhere(): Boolean = true
+/** [done] gets the shot from the worker, or null when there is none and the page must think itself. */
+internal fun aiElsewhere(job: String, done: (String?) -> Unit) = jsAi(job, done)
+private fun jsAi(job: String, done: (String?) -> Unit): Unit = js("window.moonAi(job, done)")
+
 internal fun nowMillis(): Long = jsNowMs().toLong()
 internal fun dateText(ms: Long): String = jsDate(ms.toDouble())
 

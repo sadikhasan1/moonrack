@@ -17,3 +17,4 @@ rootProject.name = "moonrack"
 include(":app")
 include(":core")
 include(":web")
+include(":webai")

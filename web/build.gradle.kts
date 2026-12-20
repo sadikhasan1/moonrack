@@ -37,8 +37,10 @@ kotlin {
 // The web page as it is served: the page and its files, and the compiled game. Plain files, no
 // bundler: the browser loads the game's module directly.
 tasks.register<Sync>("site") {
-    dependsOn("compileProductionExecutableKotlinWasmJs")
+    dependsOn("compileProductionExecutableKotlinWasmJs", ":webai:compileProductionExecutableKotlinWasmJs")
     from(layout.buildDirectory.dir("compileSync/wasmJs/main/productionExecutable/kotlin")) { exclude("*.map") }
+    // the computer player's worker
+    from(project(":webai").layout.buildDirectory.dir("compileSync/wasmJs/main/productionExecutable/kotlin")) { exclude("*.map") }
     from(tasks.named("wasmJsProcessResources"))
     val out = layout.buildDirectory.dir("site")
     into(out)
@@ -46,7 +48,7 @@ tasks.register<Sync>("site") {
     // piece with a new one
     doLast {
         val dir = out.get().asFile
-        val wasm = dir.resolve("moonrack.wasm").readBytes()
+        val wasm = dir.resolve("moonrack.wasm").readBytes() + dir.resolve("moonrack-ai.wasm").readBytes()
         val v = MessageDigest.getInstance("SHA-256").digest(wasm).take(5).joinToString("") { "%02x".format(it) }
         fun stamp(name: String, vararg refs: String) {
             val f = dir.resolve(name)
@@ -54,11 +56,18 @@ tasks.register<Sync>("site") {
             for (r in refs) t = t.replace(r, "$r?v=$v")
             f.writeText(t)
         }
-        stamp("index.html", "moonrack.mjs", "audio.js", "net.js")
+        stamp("index.html", "moonrack.mjs", "audio.js", "net.js", "ai.js")
+        stamp("ai.js", "ai-worker.js")
+        stamp("ai-worker.js", "./moonrack-ai.mjs")
+        stamp("moonrack-ai.mjs", "./moonrack-ai.import-object.mjs", "./moonrack-ai.wasm")
+        stamp("moonrack-ai.import-object.mjs", "./moonrack-ai.js-builtins.mjs")
         stamp("moonrack.mjs", "./moonrack.import-object.mjs", "./moonrack.wasm")
         stamp("moonrack.import-object.mjs", "./moonrack.js-builtins.mjs")
         // the offline copy: every file of this build, the stamped ones by their stamped names
-        val stamped = setOf("audio.js", "net.js", "moonrack.mjs", "moonrack.import-object.mjs", "moonrack.js-builtins.mjs", "moonrack.wasm")
+        val stamped = setOf(
+            "audio.js", "net.js", "ai.js", "ai-worker.js", "moonrack.mjs", "moonrack.import-object.mjs", "moonrack.js-builtins.mjs", "moonrack.wasm",
+            "moonrack-ai.mjs", "moonrack-ai.import-object.mjs", "moonrack-ai.js-builtins.mjs", "moonrack-ai.wasm",
+        )
         val files = listOf("./") + dir.walkTopDown().filter { it.isFile && it.name != "sw.js" && it.name != "index.html" }
             .map { it.relativeTo(dir).invariantSeparatorsPath }
             .map { if (it in stamped) "$it?v=$v" else it }.sorted()

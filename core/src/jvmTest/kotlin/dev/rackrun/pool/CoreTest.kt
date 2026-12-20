@@ -30,6 +30,34 @@ class CoreTest {
         return t
     }
 
+    /** A computer player's turn written out for the browser's worker plays the same shot as one thought over in place. */
+    @Test fun aiJobPlaysTheSameShot() {
+        for (game in Game.values()) {
+            Table.use(game == Game.SNOOKER)
+            for (seed in 1L..3L) {
+                val w = World(false)
+                w.rack(Random(seed), game)
+                val g = EightBall(Mode.VS_AI, game == Game.EIGHT, game)
+                // a few shots in, so the rules have something to remember
+                repeat(2) {
+                    val s = Ai.think(w.copy(), g, AiProfile.ROSTER[3].cue, AiProfile.ROSTER[3], Random(seed + 10))
+                    if (s.place && g.canPlace(w, s.cueX, s.cueY)) { w.balls[0].x = s.cueX; w.balls[0].y = s.cueY }
+                    w.log.reset()
+                    w.strike(s.angle, s.speedFrac * AiProfile.ROSTER[3].cue.maxSpeed(), s.side, s.top, s.elev)
+                    run(w)
+                    g.calledPocket = s.pocket
+                    g.resolve(w)
+                }
+                val prof = AiProfile.ROSTER[5]
+                val here = Ai.think(w.copy(), g, prof.cue, prof, Random(seed), true)
+                val there = AiJob.shot(AiJob.run(AiJob.encode(w, g, AiJob.builtIn(5), true, seed)))
+                Table.use(game == Game.SNOOKER)
+                assertEquals(AiJob.shotLine(here), AiJob.shotLine(there))
+            }
+        }
+        Table.use(false)
+    }
+
     /** A ball in hand follows the spot the finger asks for over other balls, so it can be put in a gap ringed by them. */
     @Test fun ballInHandGoesIntoAGap() {
         val w = empty()
