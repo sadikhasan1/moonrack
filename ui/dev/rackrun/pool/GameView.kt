@@ -1763,6 +1763,8 @@ class GameView(private val act: Activity) : View(act) {
     private var cueLT = 0L
     private var cueGain = 1f
     private var cueSlide = false
+    private var cueWX = 0f
+    private var cueWY = 0f
     private var loupeK = 0f
 
     /** Where the name row of the random card is, from the last drawing; 0 before it was drawn. */
@@ -5559,6 +5561,8 @@ class GameView(private val act: Activity) : View(act) {
                 cueLT = android.os.SystemClock.uptimeMillis()
                 cueGain = 0.3f
                 cueSlide = false
+                cueWX = c.x
+                cueWY = c.y
             }
             else -> {
                 if (game.needsCall(world)) {
@@ -5607,14 +5611,21 @@ class GameView(private val act: Activity) : View(act) {
                     val speed = hypot(x - cueLX, y - cueLY) / u / dt
                     val want = 0.3f + 0.7f * ((speed - 15f) / 45f).coerceIn(0f, 1f)
                     cueGain += (want - cueGain) * 0.35f
-                    nx = c.x + (x - cueLX) * cueGain / sc
-                    ny = c.y + (y - cueLY) * cueGain / sc
+                    // the spot the finger asks for moves freely, over other balls as a ball lifted from the
+                    // table would; the ball shows at the free spot nearest to it, so it can be put in a gap
+                    val w = game.keepPlace(cueWX + (x - cueLX) * cueGain / sc, cueWY + (y - cueLY) * cueGain / sc)
+                    cueWX = w[0]
+                    cueWY = w[1]
+                    nx = cueWX
+                    ny = cueWY
                     cueLX = x
                     cueLY = y
                     cueLT = t
                 }
                 val at = game.resolvePlace(world, c.x, c.y, nx, ny)
                 if (at != null) {
+                    // past the balls in the way and into a gap: it lands there with a click
+                    if (!mouse && hypot(at[0] - c.x, at[1] - c.y) > 1.2f * Table.R) sfx.click()
                     cueSlide = abs(at[0] - nx) + abs(at[1] - ny) > 0.02f * Table.R
                     c.x = at[0]
                     c.y = at[1]
@@ -6123,7 +6134,7 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     /**
-     * While a finger covers the ball in hand it is shown twice the size, with the balls round it, in the notice
+     * While a finger holds the ball in hand it is shown twice the size, with the balls round it, in the notice
      * place at the top middle: above the table, and only for as long as the finger is down.
      */
     /** Where a ball in hand may go after a break or an in-off: behind the head string, or in the D. */
@@ -6142,7 +6153,8 @@ class GameView(private val act: Activity) : View(act) {
         val cb = world.balls[0]
         val bx = ox + cb.x * sc
         val by = oy + cb.y * sc
-        val want = touchMode == T_CUE && !mouse && !cb.potted && !paused && hypot(cueLX - bx, cueLY - by) < 8f * u
+        // up the whole time the ball is held, whether or not the finger covers it
+        val want = touchMode == T_CUE && !mouse && !cb.potted && !paused
         loupeK = if (want) min(1f, loupeK + 1f / 60f / 0.12f) else max(0f, loupeK - 1f / 60f / 0.15f)
         if (loupeK <= 0f) return
         val mid = ox + Table.W * sc / 2
@@ -6284,6 +6296,11 @@ class GameView(private val act: Activity) : View(act) {
                 // held: a steady ring, red while pressed against a ball or a cushion
                 stroke(if (cueSlide) Pal.RED else Pal.GOLD, 0.35f * u)
                 c.drawCircle(bx, by, r * 1.35f, p)
+                if (!mouse && cueSlide) {
+                    // where the finger is asking for it, while something is in the way
+                    stroke(Pal.alpha(Color.WHITE, 120), 0.25f * u)
+                    c.drawCircle(ox + cueWX * sc, oy + cueWY * sc, r, p)
+                }
                 if (!mouse) {
                     // a thread to the finger: the ball follows its movement, not its place
                     stroke(Pal.alpha(Pal.GOLD, 110), 0.2f * u)

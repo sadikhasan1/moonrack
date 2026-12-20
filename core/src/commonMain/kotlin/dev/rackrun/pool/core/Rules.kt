@@ -152,6 +152,22 @@ class EightBall(val mode: Mode, val callPocket: Boolean, val game: Game = Game.E
         return true
     }
 
+    /** ([x], [y]) brought onto the part of the table a ball in hand may go: off the cushions, behind the line or in the D. */
+    fun keepPlace(x: Float, y: Float): FloatArray {
+        var tx = x.coerceIn(R, Table.W - R)
+        var ty = y.coerceIn(R, Table.H - R)
+        if (kitchen) {
+            if (tx > Table.HEAD_X) tx = Table.HEAD_X
+            if (snooker) {
+                val dx = tx - Table.HEAD_X
+                val dy = ty - Table.H / 2
+                val d = kotlin.math.sqrt(dx * dx + dy * dy)
+                if (d > Table.D_R) { tx = Table.HEAD_X + dx / d * Table.D_R; ty = Table.H / 2 + dy / d * Table.D_R }
+            }
+        }
+        return floatArrayOf(tx, ty)
+    }
+
     /**
      * Where a ball in hand goes when it is moved from ([fx], [fy]) towards ([x], [y]): that spot when it is free;
      * else pushed out of the balls it would overlap and kept off the cushions, so it slides round a ball or along
@@ -162,17 +178,9 @@ class EightBall(val mode: Mode, val callPocket: Boolean, val game: Game = Game.E
         var tx = x
         var ty = y
         fun keepIn() {
-            tx = tx.coerceIn(R, Table.W - R)
-            ty = ty.coerceIn(R, Table.H - R)
-            if (kitchen) {
-                if (tx > Table.HEAD_X) tx = Table.HEAD_X
-                if (snooker) {
-                    val dx = tx - Table.HEAD_X
-                    val dy = ty - Table.H / 2
-                    val d = kotlin.math.sqrt(dx * dx + dy * dy)
-                    if (d > Table.D_R) { tx = Table.HEAD_X + dx / d * Table.D_R; ty = Table.H / 2 + dy / d * Table.D_R }
-                }
-            }
+            val k = keepPlace(tx, ty)
+            tx = k[0]
+            ty = k[1]
         }
         keepIn()
         // the spot asked for, on the table: the cushions only stop it, they are never a reason not to move

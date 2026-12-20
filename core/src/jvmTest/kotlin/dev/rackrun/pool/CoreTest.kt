@@ -30,6 +30,30 @@ class CoreTest {
         return t
     }
 
+    /** A ball in hand follows the spot the finger asks for over other balls, so it can be put in a gap ringed by them. */
+    @Test fun ballInHandGoesIntoAGap() {
+        val w = empty()
+        val g = EightBall(Mode.TWO_PLAYER, true, Game.EIGHT, true)
+        g.kitchen = false
+        val cx = Table.W * 0.6f
+        val cy = Table.H * 0.5f
+        // six balls round an empty middle, too close together for the cue ball to pass between them
+        for (k in 0..5) put(w, k + 1, cx + 2.6f * R * kotlin.math.cos(k * PI.toFloat() / 3 + 0.3f), cy + 2.6f * R * kotlin.math.sin(k * PI.toFloat() / 3 + 0.3f))
+        put(w, 0, cx + 7f * R, cy)
+        val c = w.balls[0]
+        var wx = c.x
+        var wy = c.y
+        repeat(40) {
+            val k = g.keepPlace(wx - 0.18f * R, wy)
+            wx = k[0]; wy = k[1]
+            val at = g.resolvePlace(w, c.x, c.y, wx, wy)
+            if (at != null) { c.x = at[0]; c.y = at[1] }
+            assertTrue("left on a bad spot", g.canPlace(w, c.x, c.y))
+        }
+        // the finger stopped just past the middle: the ball got in over the ring and sits in the gap
+        assertTrue("not in the gap", hypot(c.x - cx, c.y - cy) < 0.7f * R)
+    }
+
     @Test fun straightShotPotsInCorner() {
         val w = empty()
         put(w, 0, 1.0f, 0.5f); put(w, 3, 1.5f, 0.75f)
