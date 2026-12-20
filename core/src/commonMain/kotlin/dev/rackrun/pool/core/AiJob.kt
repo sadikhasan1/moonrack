@@ -14,14 +14,15 @@ object AiJob {
     fun builtIn(index: Int): String = "B$index"
     fun made(spec: PlayerSpec): String = "C" + spec.encode()
 
-    fun encode(world: World, g: EightBall, player: String, slips: Boolean, seed: Long): String {
+    /** [cue] is the cue the player holds when it is not their own (see [AiProfile.cue]). */
+    fun encode(world: World, g: EightBall, player: String, slips: Boolean, seed: Long, cue: CueConfig? = null): String {
         val head = listOf(
             "J1", g.mode.ordinal, g.game.ordinal, if (g.callAll) 2 else if (g.callPocket) 1 else 0, Net.f(Phys.cloth), seed, b(slips),
             g.scores[0], g.scores[1], g.breakPts, b(g.colourOn), g.current,
             g.groups[0]?.ordinal ?: -1, g.groups[1]?.ordinal ?: -1,
             b(g.breakShot), b(g.ballInHand), b(g.kitchen), g.calledPocket,
         ).joinToString("\t")
-        return head + "\t" + Net.state(world) + "\t" + g.saveFoul() + "\t" + g.saveVisits() + "\n" + player
+        return head + "\t" + Net.state(world) + "\t" + g.saveFoul() + "\t" + g.saveVisits() + "\n" + player + (cue?.let { "\n" + it.encode() } ?: "")
     }
 
     private const val HEAD = 18
@@ -54,7 +55,8 @@ object AiJob {
             'B' -> AiProfile.ROSTER[who.substring(1).toInt().coerceIn(0, AiProfile.BUILT_IN - 1)]
             else -> (PlayerSpec.decode(who.substring(1)) ?: error("player")).build()
         }
-        val s = Ai.think(w, g, prof.cue, prof, Random(p[5].toLong()), p[6] == "1")
+        val cue = lines.getOrNull(2)?.let { CueConfig.decode(it) } ?: prof.cue
+        val s = Ai.think(w, g, cue, prof, Random(p[5].toLong()), p[6] == "1")
         return shotLine(s)
     }
 

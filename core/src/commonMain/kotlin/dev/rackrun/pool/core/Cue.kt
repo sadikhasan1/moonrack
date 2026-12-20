@@ -46,6 +46,16 @@ class CueConfig(
 
     fun total(): Int = power + guide + spin + time
 
+    /** Brings the cue down to [BUDGET] points, a point at a time from its highest stat. */
+    fun fitBudget(): CueConfig {
+        while (total() > BUDGET) {
+            var hi = 0
+            for (s in 1..3) if (stat(s) > stat(hi)) hi = s
+            setStat(hi, stat(hi) - 1)
+        }
+        return this
+    }
+
     fun copyFrom(o: CueConfig) {
         name = o.name; power = o.power; guide = o.guide; spin = o.spin; time = o.time
         shaft = o.shaft; butt = o.butt; wrap = o.wrap; accent = o.accent; pattern = o.pattern
@@ -83,6 +93,37 @@ class CueConfig(
             CueConfig("Viper", 8, 6, 8, 4, SHAFTS[5], COLORS[6], COLORS[0], COLORS[5], 4),
             CueConfig("Royal Steady", 5, 6, 5, 10, SHAFTS[3], COLORS[9], COLORS[5], COLORS[1], 1),
         )
+
+        /**
+         * A cue of a look of its own: shaft, butt, wrap, inlay and pattern drawn at random. With
+         * [stats], its four stats are dealt at random too, to the usual budget; without, it is evenly made.
+         */
+        fun random(r: kotlin.random.Random, name: String, stats: Boolean = false): CueConfig {
+            val c = COLORS.indices.shuffled(r)
+            val q = CueConfig(name, 7, 6, 7, 6, SHAFTS[r.nextInt(SHAFTS.size)], COLORS[c[0]], COLORS[c[1]], COLORS[c[2]], r.nextInt(PATTERN_NAMES.size))
+            if (stats) {
+                val v = intArrayOf(3, 3, 3, 3)
+                var left = BUDGET - 12
+                while (left > 0) {
+                    val i = r.nextInt(4)
+                    if (v[i] < 10) { v[i]++; left-- }
+                }
+                for (i in 0..3) q.setStat(i, v[i])
+            }
+            return q
+        }
+
+        private val NAME_A = arrayOf(
+            "Copper", "Silver", "Midnight", "Amber", "Cobalt", "Crimson", "Ivory", "Onyx", "Golden", "Jade",
+            "Silent", "Lucky", "Wild", "Velvet", "Iron", "Frost", "Desert", "Storm", "Lunar", "Scarlet",
+        )
+        private val NAME_B = arrayOf(
+            "Comet", "Fox", "Arrow", "Falcon", "Cobra", "Hawk", "Ember", "Tide", "Wolf", "Spire",
+            "Raven", "Lynx", "Bolt", "Drift", "Crown", "Shadow", "Flare", "Echo", "Saber", "Wren",
+        )
+
+        /** A cue's name made up of two words, as the ready-made cues have. */
+        fun randomName(r: kotlin.random.Random): String = NAME_A[r.nextInt(NAME_A.size)] + " " + NAME_B[r.nextInt(NAME_B.size)]
 
         /** The computer's cue. */
         fun house(): CueConfig =

@@ -399,6 +399,67 @@ object CueArt {
 object TableArt {
     val RAIL: Float get() = 2.7f * Table.R
 
+    /**
+     * The edge of the cloth, in pixels at scale [sc], as on a real table: each cushion's nose runs
+     * straight to its pocket, turns at a slightly rounded point, and the facing goes straight on
+     * into the hole at the jaw's angle (about 140 degrees at a corner, 105 at the side). The facings
+     * are the jaws the balls meet, in [Table.segs].
+     */
+    private fun clothOutline(sc: Float): Path {
+        val cx = Table.W / 2
+        val cy = Table.H / 2
+        val jaws = Table.segs.filter { !it.cushion }
+        fun pocketOf(s: Table.Seg) = Table.pockets.minBy { (it.hx - s.bx) * (it.hx - s.bx) + (it.hy - s.by) * (it.hy - s.by) }
+        // the jaws in order round the table, by where each leaves its cushion
+        val order = jaws.sortedBy { kotlin.math.atan2(it.ay - cy, it.ax - cx) }
+        val n = order.size
+        // where a facing goes into its hole: no cloth is drawn past the rim
+        fun rim(s: Table.Seg): FloatArray {
+            val pk = pocketOf(s)
+            val dx = s.bx - s.ax
+            val dy = s.by - s.ay
+            val fx = s.ax - pk.hx
+            val fy = s.ay - pk.hy
+            val rr = pk.hr * 0.97f
+            val qa = dx * dx + dy * dy
+            val qb = 2 * (fx * dx + fy * dy)
+            val qc = fx * fx + fy * fy - rr * rr
+            val d = qb * qb - 4 * qa * qc
+            val t = if (d < 0) 1f else ((-qb - sqrt(d)) / (2 * qa)).coerceIn(0f, 1f)
+            return floatArrayOf(s.ax + dx * t, s.ay + dy * t)
+        }
+        // the rounded point: [k] back along the cushion from the knuckle, and [k] down the facing
+        val k = 0.3f * Table.R
+        fun unit(x: Float, y: Float): FloatArray { val l = sqrt(x * x + y * y); return floatArrayOf(x / l, y / l) }
+        val path = Path()
+        var started = false
+        for (i in 0 until n) {
+            val s = order[i]
+            val next = order[(i + 1) % n]
+            if (pocketOf(s) !== pocketOf(next)) continue
+            val before = order[(i - 1 + n) % n]
+            val after = order[(i + 2) % n]
+            // into the pocket: along the cushion, round the point, down the facing
+            val c1 = unit(s.ax - before.ax, s.ay - before.ay)
+            val j1 = unit(s.bx - s.ax, s.by - s.ay)
+            val a = rim(s)
+            val x0 = (s.ax - c1[0] * k) * sc
+            val y0 = (s.ay - c1[1] * k) * sc
+            if (!started) { path.moveTo(x0, y0); started = true } else path.lineTo(x0, y0)
+            path.quadTo(s.ax * sc, s.ay * sc, (s.ax + j1[0] * k) * sc, (s.ay + j1[1] * k) * sc)
+            path.lineTo(a[0] * sc, a[1] * sc)
+            // across the hole, up the other facing, round its point, and on along the next cushion
+            val c2 = unit(next.ax - after.ax, next.ay - after.ay)
+            val j2 = unit(next.bx - next.ax, next.by - next.ay)
+            val b = rim(next)
+            path.lineTo(b[0] * sc, b[1] * sc)
+            path.lineTo((next.ax + j2[0] * k) * sc, (next.ay + j2[1] * k) * sc)
+            path.quadTo(next.ax * sc, next.ay * sc, (next.ax - c2[0] * k) * sc, (next.ay - c2[1] * k) * sc)
+        }
+        path.close()
+        return path
+    }
+
     fun build(sc: Float, felt: Int): Bitmap {
         val m = RAIL * sc
         val w = Table.W * sc
@@ -435,37 +496,27 @@ object TableArt {
         p.style = Paint.Style.FILL
 
         // cloth
+        val bed = clothOutline(sc)
         p.shader = RadialGradient(
             w / 2, h / 2, w * 0.62f,
             intArrayOf(Pal.shade(base, 1.16f), base, Pal.shade(base, 0.82f)), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
         )
-        c.drawRect(0f, 0f, w, h, p)
+        c.drawPath(bed, p)
         p.shader = null
 
-        // pocket throats between the jaws
-        val jaws = Table.segs.filter { !it.cushion }
-        val path = Path()
-        for (pk in Table.pockets) {
-            val two = jaws.sortedBy { (it.bx - pk.hx) * (it.bx - pk.hx) + (it.by - pk.hy) * (it.by - pk.hy) }.take(2)
-            path.rewind()
-            path.moveTo(two[0].ax * sc, two[0].ay * sc)
-            path.lineTo(two[0].bx * sc, two[0].by * sc)
-            path.lineTo(two[1].bx * sc, two[1].by * sc)
-            path.lineTo(two[1].ax * sc, two[1].ay * sc)
-            path.close()
-            p.color = Pal.shade(base, 0.8f)
-            c.drawPath(path, p)
-        }
-
-        // cushion noses
+        // the cushion noses and the pocket facings
         p.style = Paint.Style.STROKE
         p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
         p.strokeWidth = max(1.5f, r * 0.14f)
         p.color = Pal.shade(base, 1.05f)
-        for (s in Table.segs) c.drawLine(s.ax * sc, s.ay * sc, s.bx * sc, s.by * sc, p)
+        c.drawPath(bed, p)
         p.style = Paint.Style.FILL
 
-        // soft shadow the cushions cast on the cloth
+        // soft shadow the cushions cast on the cloth: over all of it, into the pockets' mouths too,
+        // so no straight edge is left where the table's side would be
+        c.save()
+        c.clipPath(bed)
         for (i in 0..3) {
             p.shader = when (i) {
                 0 -> LinearGradient(0f, 0f, 0f, r * 0.9f, 0x40000000, 0, Shader.TileMode.CLAMP)
@@ -473,9 +524,10 @@ object TableArt {
                 2 -> LinearGradient(0f, h, 0f, h - r * 0.5f, 0x26000000, 0, Shader.TileMode.CLAMP)
                 else -> LinearGradient(w, 0f, w - r * 0.5f, 0f, 0x26000000, 0, Shader.TileMode.CLAMP)
             }
-            c.drawRect(0f, 0f, w, h, p)
+            c.drawRect(-cb, -cb, w + cb, h + cb, p)
         }
         p.shader = null
+        c.restore()
 
         if (Table.snooker) {
             // the baulk line, the D and the six spots
@@ -499,10 +551,15 @@ object TableArt {
             c.drawLine(Table.HEAD_X * sc, 0f, Table.HEAD_X * sc, h, p)
         }
 
-        // pockets
+        // pockets: the hole, and a soft shadow at its edge where the cloth falls away
+        // (opaque paint: a shader is drawn at the paint's own alpha, and the last colour was a faint one)
+        p.color = 0xFF000000.toInt()
         for (pk in Table.pockets) {
-            p.color = 0xFF2A2B2E.toInt()
-            c.drawCircle(pk.hx * sc, pk.hy * sc, pk.hr * sc * 1.1f, p)
+            p.shader = RadialGradient(
+                pk.hx * sc, pk.hy * sc, pk.hr * sc * 1.18f,
+                intArrayOf(0xA0000000.toInt(), 0xA0000000.toInt(), 0x00000000), floatArrayOf(0f, 0.82f, 1f), Shader.TileMode.CLAMP,
+            )
+            c.drawCircle(pk.hx * sc, pk.hy * sc, pk.hr * sc * 1.18f, p)
             p.shader = RadialGradient(
                 pk.hx * sc, pk.hy * sc, pk.hr * sc,
                 intArrayOf(0xFF000000.toInt(), 0xFF050505.toInt(), 0xFF1A1A1C.toInt()), floatArrayOf(0f, 0.75f, 1f), Shader.TileMode.CLAMP,

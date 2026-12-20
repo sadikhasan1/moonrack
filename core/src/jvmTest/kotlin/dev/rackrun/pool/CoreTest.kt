@@ -53,9 +53,26 @@ class CoreTest {
                 val there = AiJob.shot(AiJob.run(AiJob.encode(w, g, AiJob.builtIn(5), true, seed)))
                 Table.use(game == Game.SNOOKER)
                 assertEquals(AiJob.shotLine(here), AiJob.shotLine(there))
+                // a player holding a cue not their own thinks with that cue there too
+                val held = CueConfig.random(Random(seed), "Test", stats = true)
+                val hereHeld = Ai.think(w.copy(), g, held, prof, Random(seed), true)
+                val thereHeld = AiJob.shot(AiJob.run(AiJob.encode(w, g, AiJob.builtIn(5), true, seed, held)))
+                Table.use(game == Game.SNOOKER)
+                assertEquals(AiJob.shotLine(hereHeld), AiJob.shotLine(thereHeld))
             }
         }
         Table.use(false)
+    }
+
+    /** A random cue keeps to the points budget, each stat from 3 to 10, and its looks come from the palette. */
+    @Test fun randomCuesStayInBudget() {
+        for (k in 0 until 200) {
+            val q = CueConfig.random(Random(k.toLong()), "R", stats = true)
+            assertEquals(CueConfig.BUDGET, q.total())
+            for (i in 0..3) assertTrue(q.stat(i) in 3..10)
+            assertTrue(q.butt in CueConfig.COLORS && q.wrap in CueConfig.COLORS && q.accent in CueConfig.COLORS && q.shaft in CueConfig.SHAFTS)
+            assertEquals(CueConfig.BUDGET, CueConfig.random(Random(k.toLong()), "Mine").total())
+        }
     }
 
     /** A ball in hand follows the spot the finger asks for over other balls, so it can be put in a gap ringed by them. */

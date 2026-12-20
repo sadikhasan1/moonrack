@@ -17,6 +17,8 @@ class Store(ctx: Context) {
     /** Opponent list layout: 0 names only, 1 small cards with stat numbers, 2 full cards. */
     var oppView = sp.getInt("oppView", 0).coerceIn(0, 2)
     var timer = sp.getInt("timer", 30)
+    /** The aiming line: 0 off, 1 short, 2 medium (the length it always had), 3 long. */
+    var guide = sp.getInt("guide", 2)
     /** Calling the pocket in 8-ball, as last chosen for a new game: 0 never, 1 for the 8, 2 for every shot. */
     var call = sp.getInt("call", if (sp.getBoolean("callPocket", false)) 1 else 0).coerceIn(0, 2)
 
@@ -50,7 +52,6 @@ class Store(ctx: Context) {
     var format = sp.getInt("format", 0).coerceIn(0, 4)
     /** Who breaks: bit 1 set = the first break is decided by a lag (otherwise a coin toss); bit 0 set = the winner of a frame breaks the next (otherwise the break alternates). */
     var breakRule = sp.getInt("breakRule", 0).coerceIn(0, 3)
-    var freeBuild = sp.getBoolean("freeBuild", false)
     /** The chosen computer opponent, and the record and optional custom name for each. */
     /** The players the user made. They sit in the roster after the built-in ones, in this order. */
     val custom = ArrayList<PlayerSpec>().also { list ->
@@ -93,21 +94,39 @@ class Store(ctx: Context) {
     val faceBg = intArrayOf(sp.getInt("faceBg0", CueConfig.COLORS[8]), sp.getInt("faceBg1", CueConfig.COLORS[3]))
     val wins: Int get() = oppWins.sum()
     val losses: Int get() = oppLosses.sum()
-    var cueIdx = sp.getInt("cueIdx", 0)
-    val cues: List<CueConfig> = CueConfig.presets().mapIndexed { i, preset ->
-        CueConfig.decode(sp.getString("cue$i", null)) ?: preset
+    /**
+     * The player's own cue, first in [cues]: evenly made, of a look drawn at random on this device
+     * the first time, and kept. [mineBase] is that look, for Reset.
+     */
+    val mineBase: CueConfig = (CueConfig.decode(sp.getString("cueMineBase", null)) ?: kotlin.random.Random(System.nanoTime()).let { CueConfig.random(it, CueConfig.randomName(it)) })
+        // it was once called My Cue on every device: it gets a name of its own too
+        .also { if (it.name == "My Cue") it.name = CueConfig.randomName(kotlin.random.Random(System.nanoTime())) }
+    val cues: List<CueConfig> = listOf(CueConfig.decode(sp.getString("cueMine", null)) ?: CueConfig.decode(mineBase.encode())!!) +
+        CueConfig.presets().mapIndexed { i, preset -> CueConfig.decode(sp.getString("cue$i", null)) ?: preset }
+    /** For players 1 and 2: their cue plays with every stat at 10 in games on this device, never online. */
+    val maxOffline = booleanArrayOf(sp.getBoolean("maxOff0", false), sp.getBoolean("maxOff1", false))
+    /** The cues of players 1 and 2, as places in [cues]. A choice kept from before [cues] began with the player's own moves up one. */
+    var cueIdx = (if (sp.contains("cueMine") || !sp.contains("cueIdx")) sp.getInt("cueIdx", 0) else sp.getInt("cueIdx", 0) + 1).coerceIn(0, cues.size - 1)
+    var cueIdx2 = sp.getInt("cueIdx2", 1).coerceIn(0, cues.size - 1)
+    init {
+        if (cues[0].name == "My Cue") cues[0].name = mineBase.name
+        if (sp.getString("cueMineBase", null)?.startsWith("My Cue|") == true) sp.edit().putString("cueMineBase", mineBase.encode()).putString("cueMine", cues[0].encode()).apply()
+        // every cue keeps to the points limit (there was once a choice to go past it)
+        for (q in cues) q.fitBudget()
+        if (!sp.contains("cueMine")) sp.edit().putString("cueMineBase", mineBase.encode()).putString("cueMine", cues[0].encode()).putInt("cueIdx", cueIdx).apply()
     }
 
     fun save() {
         val e = sp.edit()
-        e.putInt("felt", felt).putFloat("cloth", cloth).putInt("oppView", oppView).putInt("oppSort", oppSort).putInt("timer", timer).putInt("call", call).putBoolean("missRule", missRule).putInt("kind", kind).putString("tour", tour).remove("resume")
+        e.putInt("felt", felt).putFloat("cloth", cloth).putInt("oppView", oppView).putInt("oppSort", oppSort).putInt("timer", timer).putInt("guide", guide).putInt("call", call).putBoolean("missRule", missRule).putInt("kind", kind).putString("tour", tour).remove("resume")
         for (i in 0..2) e.putString("resume$i", kept[i])
-        e.putBoolean("sound", sound).putBoolean("autoRotate", autoRotate).putBoolean("flipped", flipped).putBoolean("crowd", crowd).putInt("format", format).putInt("breakRule", breakRule).putBoolean("freeBuild", freeBuild).putInt("opp", opp).putInt("watchA", watchA).putInt("watchB", watchB)
+        e.putBoolean("sound", sound).putBoolean("autoRotate", autoRotate).putBoolean("flipped", flipped).putBoolean("crowd", crowd).putInt("format", format).putInt("breakRule", breakRule).putInt("opp", opp).putInt("watchA", watchA).putInt("watchB", watchB)
             .putString("p1", p1).putString("p2", p2)
             .putString("netName", netName).putBoolean("netNameSet", netNameSet).putBoolean("netAsP1", netAsP1)
             .putString("face0", faces[0]).putString("face1", faces[1]).putInt("faceBg0", faceBg[0]).putInt("faceBg1", faceBg[1])
-            .putInt("cueIdx", cueIdx)
-        for (i in cues.indices) e.putString("cue$i", cues[i].encode())
+            .putInt("cueIdx", cueIdx).putInt("cueIdx2", cueIdx2).putString("cueMine", cues[0].encode())
+        for (i in 1 until cues.size) e.putString("cue${i - 1}", cues[i].encode())
+        e.putBoolean("maxOff0", maxOffline[0]).putBoolean("maxOff1", maxOffline[1])
         for (i in 0 until oppCount) e.putLong("op$i", oppLast[i]).putInt("ow$i", oppWins[i]).putInt("ol$i", oppLosses[i]).putString("on$i", oppNames[i])
         for (i in 0 until AiProfile.MAX_CUSTOM) if (i < custom.size) e.putString("cp$i", custom[i].encode()) else e.remove("cp$i")
         e.apply()

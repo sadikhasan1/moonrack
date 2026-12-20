@@ -329,15 +329,31 @@ class GameView(private val act: Activity) : View(act) {
     private var lastAng = 0f
     private var moved = false
 
+    /** Player 1's cue as they set it, within the points limit: the one that goes online. */
     private val myCue: CueConfig get() = store.cues[store.cueIdx]
+    /** Each player's cue with every stat at 10, when they have asked for that in games on this device. */
+    private val maxView = arrayOf(CueConfig.house(), CueConfig.house())
+    /**
+     * The cue of the player at the table on this device: in a two-player game here, player 2 has their
+     * own; and off the internet and Wi-Fi, a player who switched it on plays with every stat at 10.
+     */
+    private val localCue: CueConfig get() {
+        val p = if (net == null && mode == Mode.TWO_PLAYER && game.current == 1) 1 else 0
+        val q = store.cues[if (p == 1) store.cueIdx2 else store.cueIdx]
+        if (net != null || !store.maxOffline[p]) return q
+        return maxView[p].also { m -> m.copyFrom(q); for (s in 0..3) m.setStat(s, 10) }
+    }
+    /** Whose cue the cue screen shows: 0 player 1, 1 player 2. */
+    private var cueFor = 0
+    private val editCue: CueConfig get() = store.cues[if (cueFor == 1) store.cueIdx2 else store.cueIdx]
     private val aiTurn: Boolean get() = (mode == Mode.VS_AI && (watch || game.current == 1)) || remoteTurn
 
     /** In a game with a friend's phone: it is their shot, which comes over the link. */
     private val remoteTurn: Boolean get() = net?.let { game.current != it.seat } ?: false
 
     /** The shot clock: off in a game between two phones, where each waits for the other. */
-    private val shotClock: Int get() = if (net != null) 0 else store.timer
-    private val shooterCue: CueConfig get() = if (aiTurn) aiCue else myCue
+    private val shotClock: Int get() = if (net != null) NET_CLOCK else store.timer
+    private val shooterCue: CueConfig get() = if (aiTurn) aiCue else localCue
 
     init {
         Phys.cloth = store.cloth
@@ -1472,13 +1488,19 @@ class GameView(private val act: Activity) : View(act) {
         var aimLast = ""
         /** Set when nobody else was waiting for a random game: the opponent is played here. */
         var stand: Stand? = null
+        /** The other side's clock ran out before their turn began here: where their cue ball was. */
+        var outQueued: Pair<Float, Float>? = null
+        /** After a match: this side asked for another, the other side did, or the other side said no. */
+        var asked = false
+        var askedBy = false
+        var declined = false
     }
 
     /**
      * The other player of a random game when nobody else was waiting: a computer player behind a
      * made-up name, playing at a person's pace. It speaks over a link like anyone online, through [say].
      */
-    private class Stand(val prof: AiProfile, val say: (String) -> Unit) {
+    private class Stand(val prof: AiProfile, val cue: CueConfig, val say: (String) -> Unit) {
         var token = 0
         var plan: AiShot? = null
         var t = 0f
@@ -1487,6 +1509,9 @@ class GameView(private val act: Activity) : View(act) {
         var look = 0f
         var lastAim = 0f
         var sent = false
+        /** After a match: when they act on it, and whether they ask for another themselves. */
+        var overAt = -1f
+        var overAsk = false
     }
 
     private var net: NetGame? = null
@@ -1583,7 +1608,8 @@ class GameView(private val act: Activity) : View(act) {
                 n.names[o] = p[2].ifBlank { "Friend" }.take(20)
                 n.faces[o] = Face.valid(p[3], "1b100")
                 n.bgs[o] = p[4].toIntOrNull() ?: CueConfig.COLORS[3]
-                n.cues[o] = CueConfig.decode(p[5]) ?: CueConfig.house()
+                // every cue keeps to the points limit, whatever the other side sends
+                n.cues[o] = (CueConfig.decode(p[5]) ?: CueConfig.house()).fitBudget()
                 // two players with the same name are told apart
                 if (n.names[o] == n.names[n.seat]) n.names[o] = n.names[o] + " (2)"
                 n.heard = true
@@ -1614,6 +1640,10 @@ class GameView(private val act: Activity) : View(act) {
                 val sh = Net.Shot(Net.pf(p[1]), Net.pf(p[2]), Net.pf(p[3]), Net.pf(p[4]), Net.pf(p[5]), p[6] == "1", Net.pf(p[7]), Net.pf(p[8]), p[9].toInt())
                 if (remoteTurn && phase == Phase.AI_THINK && aiShot == null && n.shotQueue.isEmpty()) aiShot = remoteShot(sh) else n.shotQueue.addLast(sh)
             }
+            "OUT" -> if (p.size >= 3) {
+                val at = Net.pf(p[1]) to Net.pf(p[2])
+                if (remoteTurn && phase == Phase.AI_THINK && aiShot == null && n.shotQueue.isEmpty()) theirTimeOut(at) else n.outQueued = at
+            }
             "PICK" -> if (remoteTurn && phase == Phase.AI_THINK && aiShot == null) choice(p.getOrNull(1)?.toIntOrNull() ?: 0)
             "STATE" -> {
                 n.stateQueue.addLast(p)
@@ -1621,9 +1651,16 @@ class GameView(private val act: Activity) : View(act) {
             }
             "TJ" -> if (!n.host) joinTourAsGuest(n, p.getOrNull(1) ?: "Host")
             "NEXT" -> if (!n.host && phase == Phase.OVER) nextFrame()
+            "ASK" -> if (phase == Phase.OVER && matchOver) {
+                // both asked at once: that is a yes from each
+                if (n.asked) { if (n.host) rematch(n) else n.link.send("YES") } else { n.askedBy = true; n.declined = false }
+            }
+            "YES" -> if (n.host && phase == Phase.OVER && n.asked) rematch(n)
+            "NO" -> if (n.asked) { n.asked = false; n.declined = true; toast("${n.names[1 - n.seat]} doesn't want a rematch") }
             "AGAIN" -> if (!n.host) {
                 if (p.size > 2) { n.seed = p[1].toInt(); n.breaker = p[2].toInt() }
                 n.frame = 0
+                n.asked = false; n.askedBy = false; n.declined = false
                 startGame(Mode.TWO_PLAYER)
             }
             "BYE" -> netGone("${n.names[1 - n.seat]} has left the game")
@@ -1632,6 +1669,7 @@ class GameView(private val act: Activity) : View(act) {
 
     private fun startNetGame(n: NetGame) {
         nbState = 0
+        n.asked = false; n.askedBy = false; n.declined = false
         n.frame = 0
         watch = false
         drill = null
@@ -2703,6 +2741,7 @@ class GameView(private val act: Activity) : View(act) {
             aiT = 0f
             aiThinkFor = 0f
             net?.shotQueue?.removeFirstOrNull()?.let { aiShot = remoteShot(it) }
+            net?.let { n -> if (n.shotQueue.isEmpty()) n.outQueued?.let { at -> n.outQueued = null; post { theirTimeOut(at) } } }
             net?.stand?.let { standTurn(it) }
         } else if (aiTurn && game.hopeless(world)) {
             // too far behind to win it: a moment to look the table over, then they give the frame up
@@ -2793,7 +2832,7 @@ class GameView(private val act: Activity) : View(act) {
             if (!mouse) power = 0f
             return
         }
-        val cue = myCue
+        val cue = localCue
         // Past 100% the cue trembles, and the shot goes wherever the tremble has it at the moment of release.
         val wild = wildness(power)
         if (wild > 0f) {
@@ -2832,18 +2871,19 @@ class GameView(private val act: Activity) : View(act) {
      * planned shot potted without losing the cue ball. Runs on the thinking thread.
      */
     /** A computer player's shot for the table [snap], thought over away from the screen and handed to [done] on it. */
-    private fun planShot(snap: World, g: EightBall, prof: AiProfile, slips: Boolean, done: (AiShot) -> Unit) {
+    private fun planShot(snap: World, g: EightBall, prof: AiProfile, slips: Boolean, cue: CueConfig? = null, done: (AiShot) -> Unit) {
+        val held = cue ?: prof.cue
         if (thinkElsewhere()) {
             // the browser: thought over in a worker, so the page goes on moving; without one, here
             val seed = rng.nextLong()
-            aiElsewhere(AiJob.encode(snap, g, playerKey(prof), slips, seed)) { line ->
-                val planned = line?.let { runCatching { AiJob.shot(it) }.getOrNull() } ?: Ai.think(snap, g, prof.cue, prof, Random(seed), slips)
-                val s = dramatic(planned, prof, snap, g, Random(seed xor 0x5DEECE66DL))
+            aiElsewhere(AiJob.encode(snap, g, playerKey(prof), slips, seed, cue)) { line ->
+                val planned = line?.let { runCatching { AiJob.shot(it) }.getOrNull() } ?: Ai.think(snap, g, held, prof, Random(seed), slips)
+                val s = dramatic(planned, prof, held, snap, g, Random(seed xor 0x5DEECE66DL))
                 post { done(s) }
             }
         } else thread(isDaemon = true) {
             val r = Random(System.nanoTime())
-            val s = dramatic(Ai.think(snap, g, prof.cue, prof, r, slips), prof, snap, g, r)
+            val s = dramatic(Ai.think(snap, g, held, prof, r, slips), prof, held, snap, g, r)
             post { done(s) }
         }
     }
@@ -2863,7 +2903,7 @@ class GameView(private val act: Activity) : View(act) {
         if (shotClock > 0) think = min(think, timeLeft - 3f)
         st.thinkFor = max(1.2f, think)
         val who = game.current.coerceIn(0, 1)
-        planShot(world.copy(), game, st.prof, !slipDone[who]) { s ->
+        planShot(world.copy(), game, st.prof, !slipDone[who], st.cue) { s ->
             if (st.token == aiToken && net?.stand === st) {
                 st.plan = s
                 if (s.slipped) slipDone[who] = true
@@ -2881,7 +2921,7 @@ class GameView(private val act: Activity) : View(act) {
         val aim = if (k < 0.35f) toward(st.from, st.look, ease(k / 0.35f))
         else toward(st.look, s?.angle ?: st.look, ease(((k - 0.35f) / 0.45f).coerceIn(0f, 1f)))
         val pull = if (s == null || k < 0.7f) 0f else sliderOf(s.speedFrac) * ease(((k - 0.7f) / 0.2f).coerceIn(0f, 1f))
-        val off = st.prof.cue.maxOffset()
+        val off = st.cue.maxOffset()
         val sx = if (s == null || k < 0.6f) 0f else s.side / off
         val sy = if (s == null || k < 0.6f) 0f else s.top / off
         if (clock - st.lastAim > 0.12f) {
@@ -2894,6 +2934,52 @@ class GameView(private val act: Activity) : View(act) {
         }
     }
 
+    /** The host starts another match, on a new rack, and the other side is told to. */
+    private fun rematch(n: NetGame) {
+        n.seed = rng.nextInt(1_000_000); n.breaker = rng.nextInt(2); n.frame = 0
+        n.asked = false; n.askedBy = false; n.declined = false
+        n.link.send("AGAIN\t${n.seed}\t${n.breaker}")
+        startGame(mode)
+    }
+
+    private fun acceptRematch(n: NetGame) {
+        n.askedBy = false
+        if (n.host) rematch(n) else { n.asked = true; n.link.send("YES") }
+    }
+
+    /** The other player of a random game, played here: what they say to a rematch, and whether they ask for one. */
+    private fun standHeard(st: Stand, line: String) {
+        if (net?.stand !== st || !line.startsWith("ASK")) return
+        val yes = rng.nextFloat() < 0.85f
+        postDelayed({
+            if (net?.stand === st && phase == Phase.OVER) {
+                if (yes) st.say("YES") else { st.say("NO"); postDelayed({ if (net?.stand === st) st.say("BYE") }, 2500) }
+            }
+        }, (1500 + rng.nextInt(2500)).toLong())
+    }
+
+    private fun standOver(st: Stand) {
+        val n = net ?: return
+        if (phase != Phase.OVER) { st.overAt = -1f; return }
+        if (st.overAt < 0f) { st.overAt = clock + 3f + rng.nextFloat() * 5f; st.overAsk = rng.nextFloat() < 0.5f }
+        if (clock > st.overAt && st.overAsk) {
+            st.overAsk = false
+            if (!n.asked && !n.askedBy) st.say("ASK")
+        }
+    }
+
+    /** The other player's clock ran out on their side: the same foul here, with their cue ball where they left it. */
+    private fun theirTimeOut(at: Pair<Float, Float>) {
+        if (!remoteTurn || phase != Phase.AI_THINK || aiShot != null) return
+        ++aiToken
+        val b = world.balls[0]
+        if (!b.potted) { b.x = at.first; b.y = at.second }
+        val shooter = game.current
+        val o = game.timeoutFoul(world)
+        announce(o, shooter)
+        carryOn(o, false)
+    }
+
     /** Nobody else was waiting for a random game: a player is found here, and the game goes on as any online. */
     private fun startStandIn() {
         online?.stop()
@@ -2901,11 +2987,15 @@ class GameView(private val act: Activity) : View(act) {
         onStatus = ""
         val pool = AiProfile.ROSTER.take(AiProfile.BUILT_IN).filter { it.overall in 78..92 }.ifEmpty { AiProfile.ROSTER.take(AiProfile.BUILT_IN) }
         val prof = pool[rng.nextInt(pool.size)]
-        val hello = Net.Hello(NetNames.random(rng), Face.random(rng), CueConfig.COLORS[rng.nextInt(CueConfig.COLORS.size)], prof.cue)
+        // a cue of their own: its look and its stats dealt at random
+        val cue = CueConfig.random(rng, CueConfig.presets().random(rng).name, stats = true)
+        val hello = Net.Hello(NetNames.random(rng), Face.random(rng), CueConfig.COLORS[rng.nextInt(CueConfig.COLORS.size)], cue)
         // what this side says is for nobody; what the other player says comes through say
-        val (l, say) = loopLink { }
+        var st: Stand? = null
+        val (l, say) = loopLink { line -> post { st?.let { standHeard(it, line) } } }
         connected(l, true, random = true)
-        net?.stand = Stand(prof, say)
+        st = Stand(prof, cue, say)
+        net?.stand = st
         say(Net.hello(hello))
     }
 
@@ -2920,7 +3010,7 @@ class GameView(private val act: Activity) : View(act) {
         else store.custom.getOrNull(i - AiProfile.BUILT_IN)?.let { AiJob.made(it) } ?: AiJob.builtIn(0)
     }
 
-    private fun dramatic(s: AiShot, prof: AiProfile, snap: World, g: EightBall, r: Random): AiShot {
+    private fun dramatic(s: AiShot, prof: AiProfile, cue: CueConfig, snap: World, g: EightBall, r: Random): AiShot {
         val hitter = prof.has(AiProfile.PERK_POWER)
         val breaking = g.breakShot
         // snooker is a game of touch: nobody winds up for a shot, the break included, a big hitter neither
@@ -2933,7 +3023,7 @@ class GameView(private val act: Activity) : View(act) {
         if (r.nextFloat() >= chance) return s
         val f = (if (hitter) 1.1f else 1.04f) + r.nextFloat() * (MAX_POWER - 1.1f)
         if (!breaking) {
-            val top = prof.cue.maxSpeed()
+            val top = cue.maxSpeed()
             val plan = playOut(snap, s, s.speedFrac * top)
             val hard = playOut(snap, s, f * top)
             if (hard.balls[0].potted) return s
@@ -3622,10 +3712,14 @@ class GameView(private val act: Activity) : View(act) {
         tray.removeAll { !world.balls[it].potted }
         if (lag < 0) for (i in 1 until BALLS) if (world.balls[i].potted && world.balls[i].pocket != -2 && i !in tray) tray += i
 
+        net?.stand?.let { standOver(it) }
         when (phase) {
-            Phase.AIM -> if (shotClock > 0 && mode != Mode.PRACTICE && !spinOpen && lag < 0) {
+            // online the clock keeps going while the spin is being set: the other player is waiting
+            Phase.AIM -> if (shotClock > 0 && mode != Mode.PRACTICE && (!spinOpen || net != null) && lag < 0) {
                 timeLeft -= dt
                 if (timeLeft <= 0f) {
+                    // this side's clock is the one that counts; the other side is told, with the cue ball where it is
+                    net?.link?.send(listOf("OUT", Net.f(world.balls[0].x), Net.f(world.balls[0].y)).joinToString("\t"))
                     val shooter = game.current
                     val o = game.timeoutFoul(world)
                     touchMode = 0
@@ -4263,14 +4357,17 @@ class GameView(private val act: Activity) : View(act) {
 
     private fun uiCues() {
         cuesLayout(lay)
-        val q = myCue
+        val q = editCue
         btn(lay[0], 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
+        // each player of a two-player game here has a cue of their own
+        for (k in 0..1) btn(lay[2] + lay[3] - (2 - k) * 22f * u + 1f * u, 3f * u, 21f * u, 8f * u, if (k == 0) store.p1 else store.p2, K_CHIP, cueFor == k) { cueFor = k }
         // the list ends on the same line as the inlay row beside it
         val listN = store.cues.size
         val rowH = (96.4f * u - 14f * u - (listN - 1) * 1.1f * u) / listN
         for (i in store.cues.indices) {
-            btn(lay[0], 14f * u + i * (rowH + 1.1f * u), lay[1], rowH, store.cues[i].name, K_LIST, i == store.cueIdx, i) {
-                store.cueIdx = i
+            btn(lay[0], 14f * u + i * (rowH + 1.1f * u), lay[1], rowH, store.cues[i].name, K_LIST, i == (if (cueFor == 1) store.cueIdx2 else store.cueIdx), i) {
+                if (cueFor == 1) store.cueIdx2 = i else store.cueIdx = i
+                store.save()
             }
         }
         val px = lay[2]
@@ -4279,19 +4376,31 @@ class GameView(private val act: Activity) : View(act) {
             prompt("Cue name", q.name) { q.name = it; store.save() }
         }
         btn(px + pw - 18.5f * u, 15.5f * u, 17f * u, 6.5f * u, "Reset", K_CHIP) {
-            q.copyFrom(CueConfig.presets()[store.cueIdx])
+            val i = if (cueFor == 1) store.cueIdx2 else store.cueIdx
+            q.copyFrom(if (i == 0) store.mineBase else CueConfig.presets()[i - 1])
             store.save()
         }
         val sw = pw * 0.4f
-        toggle(px, 84.5f * u, sw, 12f * u, 90.5f * u, store.freeBuild, { c ->
-            txt(c, "No point limit", px, 88f * u, 3.8f * u, Pal.TEXT, maxW = sw - 14f * u)
-            txt(c, if (store.freeBuild) "Every stat can go to 10" else "${CueConfig.BUDGET - q.total()} of ${CueConfig.BUDGET} points left", px, 93.6f * u, 3f * u, Pal.DIM, bold = false, maxW = sw - 14f * u)
-        }) { setFreeBuild(!store.freeBuild) }
+        // every stat at 10 in games on this device; online and over Wi-Fi the cue plays as set
+        val maxOn = store.maxOffline[cueFor]
+        toggle(px, 84.5f * u, sw, 12f * u, 90.5f * u, maxOn, { c ->
+            txt(c, "Max every stat", px, 88f * u, 3.8f * u, Pal.TEXT, maxW = sw - 14f * u)
+            txt(c, if (maxOn) "Offline only: online it plays as set" else "${CueConfig.BUDGET - q.total()} of ${CueConfig.BUDGET} points left", px, 93.6f * u, 3f * u, Pal.DIM, bold = false, maxW = sw - 14f * u)
+        }) {
+            store.maxOffline[cueFor] = !maxOn
+            store.save()
+            if (!maxOn) {
+                AlertDialog.Builder(act).setTitle("For offline games only")
+                    .setMessage("Every stat goes to 10 in games on this device. Online and over Wi-Fi your cue plays as you set it, within ${CueConfig.BUDGET} points.")
+                    .setPositiveButton("Got it", null)
+                    .show()
+            }
+        }
         for (s in 0..3) {
             val y = 39f * u + s * 11.5f * u
             val pipW = sw / 10f
             for (k in 1..10) {
-                btn(px + (k - 1) * pipW, y + 5f * u, pipW - 0.6f * u, 4.6f * u, "", K_PIP, k <= q.stat(s)) { setStat(s, k) }
+                btn(px + (k - 1) * pipW, y + 5f * u, pipW - 0.6f * u, 4.6f * u, "", K_PIP, k <= q.stat(s), if (maxOn) 1 else 0) { setStat(s, k) }
             }
         }
         val lx = px + sw + 4f * u
@@ -4318,9 +4427,9 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     private fun setStat(s: Int, v: Int) {
-        val q = myCue
+        val q = editCue
         val others = q.total() - q.stat(s)
-        val cap = if (store.freeBuild) 10 else min(10, CueConfig.BUDGET - others)
+        val cap = min(10, CueConfig.BUDGET - others)
         if (v > cap) toast("No points left. Lower another stat first")
         q.setStat(s, v.coerceIn(1, max(1, cap)))
         store.save()
@@ -4375,8 +4484,9 @@ class GameView(private val act: Activity) : View(act) {
         val w = setW()
         when (setTab) {
             TAB_MATCH -> {
-                choices(x, 32f * u, w, 13f * u, listOf("1 frame", "Best of 3", "Best of 5", "Best of 7", "2 in a row"), store.format, 4.2f * u) { store.format = it }
-                choices(x, 70f * u, w, 13f * u, listOf("No limit", "20 seconds", "30 seconds", "45 seconds"), TIMERS.indexOf(store.timer).coerceAtLeast(0), 4.2f * u) { store.timer = TIMERS[it] }
+                choices(x, 27f * u, w, 11f * u, listOf("1 frame", "Best of 3", "Best of 5", "Best of 7", "2 in a row"), store.format, 4.2f * u) { store.format = it }
+                choices(x, 56f * u, w, 11f * u, listOf("No limit", "20 seconds", "30 seconds", "45 seconds"), TIMERS.indexOf(store.timer).coerceAtLeast(0), 4.2f * u) { store.timer = TIMERS[it] }
+                choices(x, 80f * u, w, 11f * u, listOf("Off", "Short", "Medium", "Long"), store.guide, 4.2f * u) { store.guide = it; store.save() }
             }
             TAB_RULES -> {
                 val hw = (w - 6f * u) / 2f
@@ -4512,10 +4622,12 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     private fun drawSetMatch(c: Canvas, x: Float, w: Float) {
-        setHead(c, "Match length", x, 26f)
+        setHead(c, "Match length", x, 21f)
         val hints = arrayOf("One frame decides it", "First to win 2 frames", "First to win 3 frames", "First to win 4 frames", "First to win 2 frames in a row")
-        setHint(c, hints[store.format], x, 50f, w)
-        setHead(c, "Time for each shot", x, 64f)
+        setHint(c, hints[store.format], x, 43f, w)
+        setHead(c, "Time for each shot", x, 50f)
+        setHead(c, "Aiming line", x, 74f)
+        setHint(c, "Online games always show the medium line", x + w * 0.42f, 74f, w * 0.58f)
     }
 
     private fun drawSetRules(c: Canvas, x: Float, w: Float) {
@@ -4587,25 +4699,6 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     /** Lifts the cues' point limit, or puts it back, asking first when that would lower a cue. */
-    private fun setFreeBuild(on: Boolean) {
-        fun done() {
-            store.freeBuild = on
-            if (!on) for (q in store.cues) while (q.total() > CueConfig.BUDGET) {
-                var hi = 0
-                for (s in 1..3) if (q.stat(s) > q.stat(hi)) hi = s
-                q.setStat(hi, q.stat(hi) - 1)
-            }
-            store.save()
-            invalidate()
-        }
-        if (on || store.cues.none { it.total() > CueConfig.BUDGET }) return done()
-        AlertDialog.Builder(act).setTitle("Lower your cues to ${CueConfig.BUDGET} points?")
-            .setMessage("Cues over the limit lose points, starting with their highest stat.")
-            .setPositiveButton("Lower them") { _, _ -> done() }
-            .setNegativeButton("Keep no limit", null)
-            .show()
-    }
-
     // ------------------------------------------------------------------ a player's look
 
     /** Whose look is being changed: 0 for player 1, 1 for player 2, [LOOK_NEW] for the player being made. */
@@ -5271,14 +5364,22 @@ class GameView(private val act: Activity) : View(act) {
             val x0 = vw / 2 - 2f * w - 1.5f * gap
             val n = net
             if (tour != null && matchOver) btn(x0, 58f * u, w, 10f * u, "Tournament", K_PRIMARY) { leaveGame() }
-            else if (n != null && !n.host) btn(x0, 58f * u, w, 10f * u, "Host decides", K_GHOST) {}
-            else if (matchOver) btn(x0, 58f * u, w, 10f * u, "Rematch", K_PRIMARY) {
-                if (n != null) {
-                    n.seed = rng.nextInt(1_000_000); n.breaker = rng.nextInt(2); n.frame = 0
-                    n.link.send("AGAIN\t${n.seed}\t${n.breaker}")
+            else if (n != null && matchOver) {
+                // either player asks for another match, and the other is asked on their screen
+                if (n.askedBy) {
+                    val pw = 25f * u
+                    btn(vw / 2 - pw - gap / 2, 55f * u, pw, 10f * u, "Play again", K_PRIMARY) { acceptRematch(n) }
+                    btn(vw / 2 + gap / 2, 55f * u, pw, 10f * u, "No thanks") { n.askedBy = false; n.link.send("NO") }
+                    return
                 }
-                startGame(mode)
+                when {
+                    n.declined -> btn(x0, 58f * u, w, 10f * u, "No rematch", K_CHIP, true) {}
+                    n.asked -> btn(x0, 58f * u, w, 10f * u, "Asked…", K_CHIP, true) {}
+                    else -> btn(x0, 58f * u, w, 10f * u, "Rematch", K_PRIMARY) { n.asked = true; n.link.send("ASK") }
+                }
             }
+            else if (n != null && !n.host) btn(x0, 58f * u, w, 10f * u, "Host decides", K_GHOST) {}
+            else if (matchOver) btn(x0, 58f * u, w, 10f * u, "Rematch", K_PRIMARY) { startGame(mode) }
             else btn(x0, 58f * u, w, 10f * u, "Next frame", K_PRIMARY) { n?.link?.send("NEXT"); nextFrame() }
             btn(x0 + (w + gap), 58f * u, w, 10f * u, "Watch replay") {
                 if (shots.isEmpty()) toast("No shots to replay") else {
@@ -5797,7 +5898,7 @@ class GameView(private val act: Activity) : View(act) {
 
     private fun spinR(): Float = if (tall) 25f * u else min(15f * u, (colR() - colL()) / 2 - 2.5f * u)
 
-    private fun spinLimit(): Float = spinR() * 0.82f * (myCue.maxOffset() / 0.55f)
+    private fun spinLimit(): Float = spinR() * 0.82f * (localCue.maxOffset() / 0.55f)
 
     private fun spinCx(): Float = if (tall) vw / 2 - 38f * u else (colL() + colR()) / 2
 
@@ -5852,7 +5953,7 @@ class GameView(private val act: Activity) : View(act) {
      * The lowest point on the cue ball, on the spin dial's scale, that the cue can reach as it is aimed and
      * raised: with a cushion or a ball right behind the cue ball, a level cue cannot screw it.
      */
-    private fun lowSpin(): Float = (world.lowestTop(angle, elev) / myCue.maxOffset()).coerceIn(-1f, 0f)
+    private fun lowSpin(): Float = (world.lowestTop(angle, elev) / localCue.maxOffset()).coerceIn(-1f, 0f)
 
     /** The notice that the cue cannot get down to screw has been given this turn. */
     private var lowTold = false
@@ -6038,7 +6139,8 @@ class GameView(private val act: Activity) : View(act) {
                 }
             }
             K_PIP -> {
-                fill(if (b.sel) Pal.GOLD else 0xFF263730.toInt())
+                // green: a point the cue gets only offline, with every stat maxed
+                fill(if (b.sel) Pal.GOLD else if (b.color == 1) 0xFF3FB35E.toInt() else 0xFF263730.toInt())
                 c.drawRoundRect(r, 0.9f * u, 0.9f * u, p)
             }
             K_LIST -> {
@@ -6048,8 +6150,8 @@ class GameView(private val act: Activity) : View(act) {
                     c.drawRoundRect(r, 2f * u, 2f * u, p)
                 }
                 val q = store.cues[b.color]
-                txt(c, q.name, r.left + 2.5f * u, r.top + 4f * u, 3.3f * u, if (b.sel) Pal.GOLD else Pal.TEXT, maxW = r.width() - 5f * u)
-                CueArt.draw(c, q, r.left + 2.5f * u, r.top + 9f * u, 0f, r.width() - 5f * u)
+                txt(c, q.name, r.left + 2.5f * u, r.top + r.height() * 0.33f, 3.1f * u, if (b.sel) Pal.GOLD else Pal.TEXT, maxW = r.width() - 5f * u)
+                CueArt.draw(c, q, r.left + 2.5f * u, r.top + r.height() * 0.72f, 0f, r.width() - 5f * u)
             }
         }
     }
@@ -6117,7 +6219,7 @@ class GameView(private val act: Activity) : View(act) {
     private fun drawCues(c: Canvas) {
         drawBackdrop(c)
         cuesLayout(lay)
-        val q = myCue
+        val q = editCue
         val px = lay[2]
         val pw = lay[3]
         txt(c, "CUE WORKSHOP", il + 23f * u, 7f * u, 6f * u, Pal.GOLD)
@@ -6374,7 +6476,7 @@ class GameView(private val act: Activity) : View(act) {
 
         // the friend lining up their shot on their own device: their cue and lines, as they move them
         val friendAims = remoteTurn && phase == Phase.AI_THINK && aiShot == null && net?.aimHeard == true && !paused && replay < 0
-        if (aiming && touchMode != T_CUE || (phase == Phase.AI_AIM || friendAims) && !paused && replay < 0) {
+        if (guideScale() > 0f && (aiming && touchMode != T_CUE || (phase == Phase.AI_AIM || friendAims) && !paused && replay < 0)) {
             // the lines end at the table's edge, never over the name cards
             val m = TableArt.RAIL * sc
             c.save()
@@ -6501,7 +6603,19 @@ class GameView(private val act: Activity) : View(act) {
                 }
                 txt(c, formatName(matchFormat) + need + "  ·  " + overReason, vw / 2, 50.5f * u, 2.8f * u, Pal.DIM, Paint.Align.CENTER, false, 88f * u)
             }
+            net?.let { n -> if (n.askedBy && matchOver) drawRematchAsk(c, n) }
         }
+    }
+
+    /** The other player asks for another match: a card over the result, answered with its two buttons. */
+    private fun drawRematchAsk(c: Canvas, n: NetGame) {
+        fill(0xE0060A08.toInt())
+        c.drawRect(0f, 0f, vw, vh, p)
+        val w = 60f * u
+        panel(c, vw / 2 - w / 2, 27f * u, vw / 2 + w / 2, 69f * u, 3f * u)
+        txt(c, "REMATCH?", vw / 2, 36f * u, 5.4f * u, Pal.GOLD, Paint.Align.CENTER)
+        txt(c, "${n.names[1 - n.seat]} wants to play again", vw / 2, 45.5f * u, 3.2f * u, Pal.TEXT, Paint.Align.CENTER, false, w - 8f * u)
+        invalidate()
     }
 
     /** How the mouse plays, beside a sketch of the bar and the table each line is about. */
@@ -6603,7 +6717,7 @@ class GameView(private val act: Activity) : View(act) {
         // The computer's guide shows the shot it has decided on, spin and speed included.
         val ai = if (phase == Phase.AI_AIM) aiShot else null
         val frac = ai?.speedFrac ?: speedFrac(if (power > 0.03f) power else 0.5f)
-        val len = cue.guideLen()
+        val len = cue.guideLen() * guideScale()
         world.trace(angle, frac * cue.maxSpeed(), spinX * cue.maxOffset(), spinY * cue.maxOffset(), elev, len * 0.55f, trace)
         if (ai == null && trace.stopped) {
             // Too soft to reach anything. The guide does not give away where the ball would die: it
@@ -6760,6 +6874,9 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     private val guidePath = android.graphics.Path()
+
+    /** The aiming line's length from the settings, 0 for none: online it is always the medium one, the same for both. */
+    private fun guideScale(): Float = if (net != null) 1f else GUIDE_SCALE[store.guide.coerceIn(0, 3)]
 
     /**
      * How full the hit in [trace] is, 1 for straight on down to a small fraction for the thinnest cut.
@@ -7766,6 +7883,10 @@ class GameView(private val act: Activity) : View(act) {
         const val MAKER_NAME = "Sadik Hasan"
         /** Seconds a random game waits for someone else before its other player is found here: see [Stand]. */
         const val STAND_AFTER = 90f
+        /** Seconds for each shot in a game against another phone or browser, on top of the cue's own. */
+        const val NET_CLOCK = 60
+        /** The aiming line's length for each setting (off, short, medium, long), as a share of the cue's own. */
+        val GUIDE_SCALE = floatArrayOf(0f, 0.55f, 1f, 1.6f)
         const val MAKER_GITHUB = "https://github.com/sadikhasan1"
         const val MAKER_LINKEDIN = "https://www.linkedin.com/in/sadik-hasan/"
         const val MAKER_SITE = "https://sadikhasan.com"

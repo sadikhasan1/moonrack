@@ -169,6 +169,10 @@ class ShotLog {
     var railAfterContact = false
     var cushionHits = 0
 
+    /** Times the cue ball has met another ball, and a cushion or jaw: the aiming guide stops at the next of either. */
+    var cueContacts = 0
+    var cueRails = 0
+
     /** The cue ball passed over a ball before it had touched one: a foul in snooker. */
     var jumped = false
 
@@ -188,6 +192,8 @@ class ShotLog {
         potted.clear()
         railAfterContact = false
         cushionHits = 0
+        cueContacts = 0
+        cueRails = 0
         jumped = false
         pushed = false
     }
@@ -624,6 +630,7 @@ class World(val visual: Boolean = true) {
                 val jt = (slip / 7f).coerceIn(-Phys.MU_BALL * j, Phys.MU_BALL * j)
                 a.vx -= jt * tx; a.vy -= jt * ty; a.s -= 2.5f * jt
                 b.vx += jt * tx; b.vy += jt * ty; b.s -= 2.5f * jt
+                if (a.id == 0 || b.id == 0) log.cueContacts++
                 if (a.id == 0 && log.firstHit < 0) {
                     log.firstHit = b.id
                     log.hitX = a.x
@@ -691,6 +698,7 @@ class World(val visual: Boolean = true) {
             b.wx = wn * nx + wt * tx
             b.wy = wn * ny + wt * ty
             log.cushionHits++
+            if (b.id == 0) log.cueRails++
             if (!sg.cushion) b.jawHits++
             if (sg.cushion) {
                 b.railHits++
@@ -861,8 +869,15 @@ class World(val visual: Boolean = true) {
         var px = out.gx
         var py = out.gy
         ticks = 0
+        // the cue ball's way on is shown only to the next thing it meets: off a cushion, or into a
+        // ball again (a double kiss), it is left to the player's eye
+        val met = w.log.cueContacts
         while (ticks++ < 400 && len < afterLen && !c.potted && c.active) {
             w.step(Phys.TICK)
+            if (w.log.cueRails > 0 || w.log.cueContacts > met) {
+                out.addAfter(c.x, c.y)
+                break
+            }
             if (ticks % 2 == 0) {
                 len += sqrt((c.x - px) * (c.x - px) + (c.y - py) * (c.y - py))
                 px = c.x

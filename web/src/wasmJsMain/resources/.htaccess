@@ -1,0 +1,32 @@
+# Moonrack on an Apache host (cPanel and most shared hosting): the right types for the game's files,
+# compression, and how long browsers keep each file.
+DirectoryIndex index.html
+
+AddType application/wasm .wasm
+AddType text/javascript .mjs .js
+AddType application/manifest+json .webmanifest
+
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE application/wasm text/javascript text/html application/manifest+json image/svg+xml
+</IfModule>
+
+<IfModule mod_headers.c>
+  # the game's code carries the build's stamp in its address, so a new build is always a new file
+  <FilesMatch "\.(wasm|mjs|js)$">
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </FilesMatch>
+  # sounds and pictures keep their names from build to build: kept a week
+  <FilesMatch "\.(ogg|png|jpg|svg)$">
+    Header set Cache-Control "public, max-age=604800"
+  </FilesMatch>
+  # the page, the offline copy's list and the app manifest name the build to load: asked for fresh
+  <FilesMatch "^(index\.html|sw\.js|manifest\.webmanifest)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+</IfModule>
+
+# The game works offline and can be installed only over https. If the site does not already send
+# visitors to https, remove the # from the three lines below.
+# RewriteEngine On
+# RewriteCond %{HTTPS} !=on
+# RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]

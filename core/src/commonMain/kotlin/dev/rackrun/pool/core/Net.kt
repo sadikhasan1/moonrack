@@ -11,6 +11,7 @@ package dev.rackrun.pool.core
  * - STATE: the table after the shot, from the shooter's phone, which the other phone takes as it is.
  * - PICK: snooker: what the player at the table chose after a foul, or that they concede (see [EightBall.choose]).
  * - NEXT / AGAIN: the host starts the next frame, or a new match.
+ * - OUT: the shooter's clock ran out, with where their cue ball was.
  * - BYE: leaving.
  */
 object Net {
@@ -19,8 +20,9 @@ object Net {
      * 3: snooker's free ball, play again, foul and a miss and conceding.
      * 4: a slow ball out over a hole drops.
      * 5: 8-ball with the pocket called for every shot.
+     * 7: a shot clock, and OUT when it runs out.
      */
-    const val VERSION = 6
+    const val VERSION = 7
     const val PORT = 47860
     const val SERVICE = "_moonrack._tcp."
     const val BT_UUID = "6f1c5e2a-3b9d-4f0e-9a51-2d7c8e4b6a10"

@@ -68,7 +68,7 @@ tasks.register<Sync>("site") {
             "audio.js", "net.js", "ai.js", "ai-worker.js", "moonrack.mjs", "moonrack.import-object.mjs", "moonrack.js-builtins.mjs", "moonrack.wasm",
             "moonrack-ai.mjs", "moonrack-ai.import-object.mjs", "moonrack-ai.js-builtins.mjs", "moonrack-ai.wasm",
         )
-        val files = listOf("./") + dir.walkTopDown().filter { it.isFile && it.name != "sw.js" && it.name != "index.html" }
+        val files = listOf("./") + dir.walkTopDown().filter { it.isFile && it.name != "sw.js" && it.name != "index.html" && !it.name.startsWith(".") }
             .map { it.relativeTo(dir).invariantSeparatorsPath }
             .map { if (it in stamped) "$it?v=$v" else it }.sorted()
         val sw = dir.resolve("sw.js")
