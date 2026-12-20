@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.7
+
+- **Play in the browser.** Moonrack runs at moonrack.sadikhasan.com, on a computer or a phone, and
+  plays like the app. With a mouse: the right button aims, the wheel is the fine aim, a click on the
+  bar sets the power and a double click shoots. The page can be installed and plays offline.
+- **Play online.** Play a friend with a short code, any game, or find a random opponent at 8-ball.
+  The app and the browser play each other. Every player gets a made-up name for playing online,
+  which can be changed.
+- **See the other player line up.** Their cue, aiming line and power move live while they aim,
+  online and nearby.
+- **A shot clock online.** 60 seconds a shot, plus the cue's own extra time. Run out and the other
+  player has ball in hand.
+- **Rematch.** At the end of an online match either player can ask for another, and the other
+  answers in a popup.
+- **Easier ball in hand.** The ball follows the finger finely when it moves slowly, slides round
+  the balls and cushions in its way and snaps into a gap past them. A magnifier at the top shows it
+  while the finger covers it.
+- **Pockets as on a real table.** The cushion runs straight to a slightly rounded point and the
+  facing goes straight into the hole, with the cloth in one piece.
+- **A shorter cue ball line.** After contact, the cue ball's line stops at the first cushion or the
+  next ball it would meet.
+- **Aiming line setting.** Off, short, medium (as before) or long, under Settings, Match. Online it
+  is always medium.
+- **A cue of your own.** Each device gets a cue with its own name and look at the top of the list.
+  In a two-player game on one device, player 2 picks their own cue.
+- **Every cue keeps to 26 points,** online included. For games on this device only, Max every stat
+  puts every stat at 10.
+- **Online and nearby play need this version on both devices.**
+
 ## 1.6.1
 
 - **The middle of the short cushions is flat again.** A ball that hit the end cushion near its

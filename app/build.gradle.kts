@@ -20,8 +20,8 @@ android {
         applicationId = "dev.rackrun.pool"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.6.1"
+        versionCode = 9
+        versionName = "1.7"
     }
     signingConfigs {
         if (keyProps.containsKey("storeFile")) create("release") {
