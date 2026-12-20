@@ -74,6 +74,16 @@ class Store(ctx: Context) {
     var oppSort = sp.getInt("oppSort", 0).coerceIn(0, 3)
     val oppNames = Array(oppCount) { sp.getString("on$it", null) }
     var p1 = sp.getString("p1", "Player 1") ?: "Player 1"
+    /** The name others see online and nearby: one is made up at first, the player can change it. */
+    var netName = sp.getString("netName", null) ?: NetNames.random()
+    /** The player has chosen [netName] themself; only then can it be used for player 1 too. */
+    var netNameSet = sp.getBoolean("netNameSet", false)
+    /** Player 1 goes by [netName] as well. */
+    var netAsP1 = sp.getBoolean("netAsP1", false)
+    init {
+        // the made-up name is kept at once, so it stays the same from the first game on
+        if (!sp.contains("netName")) sp.edit().putString("netName", netName).apply()
+    }
     /** The two computer players of a watched match. */
     var watchA = sp.getInt("watchA", AiProfile.ROSTER.indexOfFirst { it.key == "Ebron Rayas" }).coerceIn(0, last)
     var watchB = sp.getInt("watchB", AiProfile.ROSTER.indexOfFirst { it.key == "Ronan O'Solliman" }).coerceIn(0, last)
@@ -94,6 +104,7 @@ class Store(ctx: Context) {
         for (i in 0..2) e.putString("resume$i", kept[i])
         e.putBoolean("sound", sound).putBoolean("autoRotate", autoRotate).putBoolean("flipped", flipped).putBoolean("crowd", crowd).putInt("format", format).putInt("breakRule", breakRule).putBoolean("freeBuild", freeBuild).putInt("opp", opp).putInt("watchA", watchA).putInt("watchB", watchB)
             .putString("p1", p1).putString("p2", p2)
+            .putString("netName", netName).putBoolean("netNameSet", netNameSet).putBoolean("netAsP1", netAsP1)
             .putString("face0", faces[0]).putString("face1", faces[1]).putInt("faceBg0", faceBg[0]).putInt("faceBg1", faceBg[1])
             .putInt("cueIdx", cueIdx)
         for (i in cues.indices) e.putString("cue$i", cues[i].encode())

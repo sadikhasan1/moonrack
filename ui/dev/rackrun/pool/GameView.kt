@@ -59,7 +59,7 @@ import kotlin.random.Random
 
 /** The whole game: menu, cue workshop, settings and the table, drawn on one canvas. */
 class GameView(private val act: Activity) : View(act) {
-    private enum class Screen { MENU, CUES, SETTINGS, OPPONENTS, PLAYER, LOOK, REPLAYS, CREDITS, GAME, DRILLS, NEARBY, TOURNEY, FRIENDS, WATCH, CALL }
+    private enum class Screen { MENU, CUES, SETTINGS, OPPONENTS, PLAYER, LOOK, REPLAYS, CREDITS, GAME, DRILLS, NEARBY, TOURNEY, FRIENDS, WATCH, CALL, ONLINE }
     private enum class Phase { AIM, STRIKE, MOVING, AI_THINK, AI_AIM, OVER }
 
     private class Btn(val r: RectF, val label: String, val kind: Int, val sel: Boolean, val color: Int, val on: () -> Unit, val art: ((Canvas, Boolean) -> Unit)? = null)
@@ -346,12 +346,18 @@ class GameView(private val act: Activity) : View(act) {
     // ------------------------------------------------------------------ host hooks
 
     fun onBack(): Boolean {
+        if (controls) {
+            controls = false
+            invalidate()
+            return true
+        }
         when (screen) {
             Screen.MENU -> return false
             Screen.CREDITS -> screen = Screen.SETTINGS
             Screen.PLAYER -> closeEditor(-1)
             Screen.LOOK -> if (lookSeat == LOOK_NEW) screen = Screen.PLAYER else { store.save(); screen = Screen.SETTINGS }
             Screen.NEARBY -> closeNearby()
+            Screen.ONLINE -> closeOnline()
             Screen.TOURNEY -> when {
                 tourPick >= 0 -> tourPick = -1
                 tourGuest != null -> leaveTourAsGuest()
@@ -375,7 +381,8 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     fun onHostPause() {
-        if (screen == Screen.GAME && phase != Phase.OVER) paused = true
+        // a game against someone on another device never stops itself: they would be left waiting
+        if (screen == Screen.GAME && phase != Phase.OVER && net == null) paused = true
         // kept in case the phone closes the app while it is in the background
         if (screen == Screen.GAME) keepForLater()
         sfx.room(false)
@@ -507,6 +514,10 @@ class GameView(private val act: Activity) : View(act) {
     /** Starts a new match in the format chosen in settings. */
     private fun startGame(m: Mode) {
         lastByAi = false
+        if (mouse && !webPrefs.getBoolean("controlsSeen", false)) {
+            controls = true
+            webPrefs.edit().putBoolean("controlsSeen", true).apply()
+        }
         // a new game of the kind that can be continued replaces the one waiting; practice, a
         // tournament match or a game with a friend's phone leaves it where it is
         turnSave = null
@@ -1427,7 +1438,7 @@ class GameView(private val act: Activity) : View(act) {
     // ------------------------------------------------------------------ a friend's phone
 
     /** A game against a friend's phone: the link, which seat is this phone's, and what each player brought. */
-    private class NetGame(val link: Link, val host: Boolean) {
+    private class NetGame(val link: Link, val host: Boolean, val random: Boolean = false) {
         val seat = if (host) 0 else 1
         val names = arrayOf("", "")
         val faces = arrayOf("1b100", "1b100")
@@ -1450,6 +1461,13 @@ class GameView(private val act: Activity) : View(act) {
         val stateQueue = ArrayDeque<List<String>>()
         var waiting = false
         var aimSent = 0L
+        /** The friend's aim has come in this turn, so their cue can be shown where they hold it. */
+        var aimHeard = false
+        /** Where the friend's cue is, by their latest word; the cue shown here glides to it. */
+        var aimA = 0f
+        var aimP = 0f
+        var aimX = 0f
+        var aimY = 0f
         var aimLast = ""
     }
 
@@ -1480,13 +1498,13 @@ class GameView(private val act: Activity) : View(act) {
         screen = Screen.FRIENDS
     }
 
-    private fun me(): Net.Hello = Net.Hello(store.p1, store.faces[0], store.faceBg[0], myCue)
+    private fun me(): Net.Hello = Net.Hello(store.netName, store.faces[0], store.faceBg[0], myCue)
 
     /** A link is up: say who we are; the host then sets the game going once it knows who joined. */
-    private fun connected(l: Link, host: Boolean) {
+    private fun connected(l: Link, host: Boolean, random: Boolean = false) {
         nearby?.stop()
         net?.link?.close()
-        val n = NetGame(l, host)
+        val n = NetGame(l, host, random)
         net = n
         val mine = me()
         n.names[n.seat] = mine.name
@@ -1554,6 +1572,8 @@ class GameView(private val act: Activity) : View(act) {
                 if (n.host) {
                     n.kind = store.kind; n.format = store.format; n.seed = rng.nextInt(1_000_000)
                     n.breaker = rng.nextInt(2); n.call = matchCall; n.missRule = store.missRule; n.breakRule = store.breakRule and 1; n.cloth = store.cloth
+                    // a random game online is always the same: one frame of 8-ball, any pocket
+                    if (n.random) { n.kind = 0; n.format = 0; n.call = 0; n.missRule = false; n.breakRule = 0; n.cloth = 0f }
                     n.link.send(Net.go(Net.Go(n.kind, n.format, n.seed, n.breaker, n.call, n.breakRule, n.cloth, n.missRule)))
                     startNetGame(n)
                 }
@@ -1566,7 +1586,10 @@ class GameView(private val act: Activity) : View(act) {
                 startNetGame(n)
             }
             "AIM" -> if (remoteTurn && phase == Phase.AI_THINK && aiShot == null && p.size >= 5) {
-                angle = Net.pf(p[1]); power = Net.pf(p[2]); spinX = Net.pf(p[3]); spinY = Net.pf(p[4])
+                n.aimA = Net.pf(p[1]); n.aimP = Net.pf(p[2]); n.aimX = Net.pf(p[3]); n.aimY = Net.pf(p[4])
+                // the first word of a turn puts the cue straight there; later ones it glides to
+                if (!n.aimHeard) { angle = n.aimA; power = n.aimP; spinX = n.aimX; spinY = n.aimY }
+                n.aimHeard = true
             }
             "SHOT" -> {
                 if (p.size < 10) return
@@ -1625,6 +1648,186 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     /** The two cards of the nearby screen, side by side: out = left x, card width, top, bottom. */
+    // Playing online: a friend by a short code, any game; or a random opponent at 8-ball, any pocket.
+    private var online: Online? = null
+    /** 0 choosing, 1 asking for a code, 2 showing the code, 3 joining with a code, 4 looking for a random opponent. */
+    private var onState = 0
+    private var onCodeShown = ""
+    private var onStatus = ""
+    private var onCopied = 0f
+
+    private fun openOnline() {
+        if (online == null) online = Online(act).also { o ->
+            o.onCode = { c -> post { if (onState == 1) { onCodeShown = c; onState = 2 }; invalidate() } }
+            o.onWaiting = { post { invalidate() } }
+            o.onPaired = { l, host -> post { val r = onState == 4; onState = 0; onStatus = ""; connected(l, host, r) } }
+            o.onError = { e -> post { onState = 0; onStatus = e; invalidate() } }
+        }
+        onState = 0
+        onStatus = ""
+        screen = Screen.ONLINE
+    }
+
+    private fun closeOnline() {
+        online?.stop()
+        onState = 0
+        screen = Screen.MENU
+    }
+
+    private fun uiOnline() {
+        btn(il + 3f * u, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
+        val o = online ?: return
+        nbLayout(nbLay)
+        val cw = nbLay[1]
+        val pad = 3.5f * u
+        val bottom = nbLay[3]
+        val gap = 1.5f * u
+        // a friend: the host chooses the game, the friend types the code
+        run {
+            val x = nbLay[0] + pad
+            val w = cw - 2f * pad
+            if (onState == 0 || onState == 1) {
+                val kw = (w - 2f * gap) / 3f
+                for (k in 0..2) btn(x + k * (kw + gap), 25f * u, kw, 7f * u, arrayOf("8-Ball", "9-Ball", "Snooker")[k], K_CHIP, store.kind == k) {
+                    if (onState == 0 && !simBusy()) { store.kind = k; store.save() }
+                }
+                val names = listOf("Single", "Best of 3", "Best of 5", "Best of 7", "2 in a row")
+                val fw = (w - 4f * gap) / 5f
+                for (k in names.indices) btn(x + k * (fw + gap), 34.5f * u, fw, 7f * u, names[k], K_CHIP, store.format == k) {
+                    if (onState == 0) { store.format = k; store.save() }
+                }
+                if (store.kind == 0) ruleButton(x, 44f * u, w) { onState == 0 }
+            }
+            when (onState) {
+                0 -> {
+                    btn(x, bottom - pad - 24f * u, w, 11f * u, "Host a game", K_PRIMARY) {
+                        if (simBusy()) return@btn
+                        onStatus = ""
+                        newGame { onState = 1; o.host() }
+                    }
+                    btn(x, bottom - pad - 11f * u, w, 11f * u, "Have a code?  Join") {
+                        if (simBusy()) return@btn
+                        prompt("Your friend's code", "", 6, false) { code ->
+                            val cd = code.trim().uppercase()
+                            if (cd.length < 4) { onStatus = "A code has 4 letters and numbers"; return@prompt }
+                            onStatus = ""
+                            onState = 3
+                            onCodeShown = cd
+                            o.join(cd)
+                        }
+                    }
+                }
+                2 -> {
+                    btn(x + w / 2f + 13f * u, 39f * u, 16f * u, 8f * u, if (onCopied > 0f) "Copied" else "Copy", K_CHIP, onCopied > 0f) {
+                        copyText(act, onCodeShown)
+                        onCopied = 2f
+                    }
+                    btn(x, bottom - pad - 11f * u, w, 11f * u, "Stop waiting") { o.stop(); onState = 0 }
+                }
+                1, 3 -> btn(x, bottom - pad - 11f * u, w, 11f * u, "Cancel") { o.stop(); onState = 0 }
+            }
+        }
+        // a random opponent
+        run {
+            val x = nbLay[0] + cw + 4f * u + pad
+            val w = cw - 2f * pad
+            when (onState) {
+                0 -> btn(x, bottom - pad - 11f * u, w, 11f * u, "Find an opponent", K_PRIMARY) {
+                    if (simBusy()) return@btn
+                    onStatus = ""
+                    onState = 4
+                    o.random()
+                }
+                4 -> btn(x, bottom - pad - 11f * u, w, 11f * u, "Stop looking") { o.stop(); onState = 0 }
+            }
+            // the name others see: changed, or a new one made up, while nothing is going on
+            if (onState == 0 && onNameY > 0f) {
+                val y = onNameY
+                btn(x + w - 33f * u, y + 1f * u, 16f * u, 7f * u, "Change", K_CHIP) { changeNetName() }
+                btn(x + w - 16f * u, y + 1f * u, 16f * u, 7f * u, "Shuffle", K_CHIP) { setNetName(NetNames.random(), chosen = false) }
+                if (store.netNameSet) toggle(x, y + 11f * u, w, 9f * u, y + 15.5f * u, store.netAsP1, { c ->
+                    txt(c, "Player 1 goes by this name too", x, y + 15.5f * u, 2.7f * u, Pal.TEXT, maxW = w - 15f * u)
+                }) {
+                    store.netAsP1 = !store.netAsP1
+                    if (store.netAsP1) store.p1 = store.netName
+                    store.save()
+                }
+            }
+        }
+    }
+
+    // a ball in hand being moved by a finger: where the finger was and when, how much of its movement goes to
+    // the ball, whether it is pressed against a ball or a cushion, and how much the magnifier shows
+    private var cueLX = 0f
+    private var cueLY = 0f
+    private var cueLT = 0L
+    private var cueGain = 1f
+    private var cueSlide = false
+    private var loupeK = 0f
+
+    /** Where the name row of the random card is, from the last drawing; 0 before it was drawn. */
+    private var onNameY = 0f
+
+    private fun changeNetName() = prompt("Your name online", store.netName) { setNetName(it, chosen = true) }
+
+    private fun setNetName(name: String, chosen: Boolean) {
+        store.netName = name
+        if (chosen) store.netNameSet = true
+        if (store.netAsP1) store.p1 = name
+        store.save()
+    }
+
+    private fun drawOnline(c: Canvas) {
+        drawBackdrop(c)
+        txt(c, "PLAY ONLINE", il + 23f * u, 7f * u, 6f * u, Pal.GOLD)
+        nbLayout(nbLay)
+        val cw = nbLay[1]
+        val top = nbLay[2]
+        val bottom = nbLay[3]
+        val pad = 3.5f * u
+        if (onCopied > 0f) { onCopied -= 1f / 60f; invalidate() }
+        for (k in 0..1) {
+            val x = nbLay[0] + k * (cw + 4f * u)
+            val idle = (onState in 1..3 && k == 1) || (onState == 4 && k == 0)
+            panel(c, x, top, x + cw, bottom, 3f * u, if (idle) Pal.alpha(Pal.PANEL, 120) else Pal.PANEL)
+            val tx = x + pad
+            val tw = cw - 2f * pad
+            txt(c, if (k == 0) "Play a friend" else "Random opponent", tx, top + 6.5f * u, 4.6f * u, if (idle) Pal.DIM else Pal.TEXT)
+            if (k == 0) {
+                when (onState) {
+                    2 -> {
+                        txt(c, "Your code. Send it to your friend any way you like.", tx, 26f * u, 2.8f * u, Pal.DIM, Paint.Align.LEFT, false, tw)
+                        txt(c, onCodeShown, x + cw / 2f - 4f * u, 43.5f * u, 9f * u, Pal.GOLD, Paint.Align.CENTER)
+                        waitDots(c, tx, 56f * u, "Waiting for your friend to join")
+                    }
+                    1 -> waitDots(c, tx, 58f * u, "Getting a code")
+                    3 -> {
+                        txt(c, onCodeShown, x + cw / 2f, 30f * u, 7f * u, Pal.GOLD, Paint.Align.CENTER)
+                        waitDots(c, tx, 42f * u, "Joining your friend's game")
+                    }
+                }
+            } else {
+                txt(c, "8-Ball  ·  any pocket", tx, top + 12.5f * u, 3.2f * u, Pal.GOLD)
+                var y = para(c, "Play anyone waiting right now, in the browser or the Android app. Random games are one frame of 8-ball, any pocket. Called pockets, 9-ball and snooker are for playing a friend.", tx, top + 19f * u, 2.7f * u, Pal.DIM, tw)
+                humanAvatar(c, 0, tx + 4.2f * u, y + 4.5f * u, 4.2f * u)
+                onNameY = y
+                // with the buttons beside it while they show
+                val nw = if (onState == 0) tw - 46f * u else tw - 12f * u
+                txt(c, store.netName, tx + 10.5f * u, y + 3.5f * u, 3.4f * u, Pal.TEXT, maxW = nw)
+                txt(c, "Your name online, shown with your portrait", tx + 10.5f * u, y + 7.6f * u, 2.3f * u, Pal.DIM, Paint.Align.LEFT, false, nw)
+                if (onState == 4) waitDots(c, tx, y + 16f * u, "Looking for an opponent")
+            }
+        }
+        if (onStatus.isNotEmpty()) txt(c, onStatus, vw / 2f, 10.5f * u, 2.8f * u, Pal.RED, Paint.Align.CENTER, false, vw / 2f - 30f * u)
+    }
+
+    /** A line of text with dots that come and go, while something is under way. */
+    private fun waitDots(c: Canvas, x: Float, y: Float, text: String) {
+        val n = ((clock * 2f).toInt() % 4)
+        txt(c, text + ".".repeat(n), x, y, 3f * u, Pal.TEXT, Paint.Align.LEFT, false)
+        invalidate()
+    }
+
     private fun nbLayout(out: FloatArray) {
         val g = 4f * u
         out[0] = il + 3f * u
@@ -1642,6 +1845,8 @@ class GameView(private val act: Activity) : View(act) {
         val wx = vw - ir - 3f * u - 2f * 24f * u - 1.5f * u
         btn(wx, 3f * u, 24f * u, 8f * u, "Wi-Fi", K_CHIP, nbWay == 0) { if (nbState == 0) nbWay = 0 }
         btn(wx + 25.5f * u, 3f * u, 24f * u, 8f * u, "Bluetooth", K_CHIP, nbWay == 1) { if (nbState == 0) nbWay = 1 }
+        // the name the other phone sees, beside them; tapped to change it
+        btn(wx - 45.5f * u, 3f * u, 44f * u, 8f * u, "You: " + store.netName, K_CHIP) { if (nbState == 0) changeNetName() }
         nbLayout(nbLay)
         val cw = nbLay[1]
         val pad = 3.5f * u
@@ -1669,7 +1874,7 @@ class GameView(private val act: Activity) : View(act) {
                     if (nbWay == 1 && !nb.btAllowed()) { nbStatus = "Allow Moonrack to use nearby devices, then tap again"; return@btn }
                     newGame {
                         nbState = 1
-                        if (nbWay == 0) nb.hostWifi(store.p1) else nb.hostBt()
+                        if (nbWay == 0) nb.hostWifi(store.netName) else nb.hostBt()
                     }
                 }
                 1 -> btn(x, bottom - pad - 11f * u, w, 11f * u, "Stop waiting") { nb.stop(); nbState = 0; nbStatus = "" }
@@ -1860,7 +2065,7 @@ class GameView(private val act: Activity) : View(act) {
         val nb = tourNb ?: Nearby(act).also { tourNb = it }
         nb.onConnected = { l -> post { tourJoined(l) } }
         nb.onError = { e -> post { tourHosting = false; toast(e) } }
-        nb.hostWifi(store.p1 + "'s tournament", many = true)
+        nb.hostWifi(store.netName + "'s tournament", many = true)
         tourHosting = true
     }
 
@@ -1869,7 +2074,7 @@ class GameView(private val act: Activity) : View(act) {
         tourPhones += ph
         l.onLine = { line -> post { onTourPhone(ph, line) } }
         l.onClose = { post { tourDropped(ph) } }
-        l.send("TJ\t" + Net.clean(store.p1))
+        l.send("TJ\t" + Net.clean(store.netName))
         tourBroadcast()
     }
 
@@ -2469,6 +2674,7 @@ class GameView(private val act: Activity) : View(act) {
         timeLeft = shotClock + shooterCue.bonusTime()
         if (remoteTurn) {
             // the friend's shot arrives over the link; until then their cue follows their aim
+            net?.aimHeard = false
             phase = Phase.AI_THINK
             aiShot = null
             aiT = 0f
@@ -3205,6 +3411,16 @@ class GameView(private val act: Activity) : View(act) {
         val aimWant = if (screen == Screen.GAME && tall && !spinOpen && (touchMode == T_WHEEL || sideId >= 0 && sideMode == T_WHEEL || aiWheel || pullGlow > 0.05f)) 1f else 0f
         aimOut = if (aimWant > aimOut) min(aimWant, aimOut + dt * 5f) else max(aimWant, aimOut - dt * 4f)
         if (net != null && screen == Screen.GAME) sendAim()
+        net?.let { n ->
+            // the friend's aim comes a few times a second: their cue eases to each, rather than jumping
+            if (n.aimHeard && remoteTurn && phase == Phase.AI_THINK && aiShot == null) {
+                val k = min(1f, dt * 14f)
+                angle += wrap(n.aimA - angle) * k
+                power += (n.aimP - power) * k
+                spinX += (n.aimX - spinX) * k
+                spinY += (n.aimY - spinY) * k
+            }
+        }
         if (drillGoing && drillTimed && screen == Screen.GAME && !paused && phase != Phase.OVER && replay < 0) drillT += dt
         sfx.room(screen == Screen.GAME && !paused && mode != Mode.PRACTICE)
         if (bannerT > 0f) bannerT -= dt
@@ -3219,7 +3435,8 @@ class GameView(private val act: Activity) : View(act) {
         if (screen != Screen.GAME) {
             return
         }
-        if (paused) return
+        // with a friend on another device the game goes on under the pause menu, so their shots still play
+        if ((paused || controls) && net == null) return
         if (rackT >= 0f) {
             rackT += dt
             while (rackNext < rackSeq.size && rackSeq[rackNext][0] <= rackT) {
@@ -3423,6 +3640,7 @@ class GameView(private val act: Activity) : View(act) {
             Screen.REPLAYS -> uiReplays()
             Screen.DRILLS -> uiDrills()
             Screen.NEARBY -> uiNearby()
+            Screen.ONLINE -> uiOnline()
             Screen.TOURNEY -> uiTourney()
             Screen.CREDITS -> btn(il + 3f * u, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
             Screen.GAME -> uiGame()
@@ -3535,7 +3753,7 @@ class GameView(private val act: Activity) : View(act) {
             card(c, x + w - 11f * u, 5f * u, 11f * u, 11f * u, held)
             gear(c, x + w - 5.5f * u, 10.5f * u, 3.4f * u, Pal.TEXT, Pal.PANEL_HI)
         }) { setTab = TAB_MATCH; screen = Screen.SETTINGS }
-        apkLink?.let { url ->
+        if (apkLink != null) {
             // the browser on an Android phone: the app itself is a download away
             tp.typeface = Pal.bold
             tp.textSize = 3.4f * u
@@ -3554,7 +3772,7 @@ class GameView(private val act: Activity) : View(act) {
                 c.drawLine(ax - 2.2f * u, 13.4f * u, ax + 2.2f * u, 13.4f * u, p)
                 p.strokeCap = Paint.Cap.BUTT
                 txt(c, label, bx + 8.4f * u, 11.7f * u, 3.4f * u, Pal.TEXT)
-            }) { act.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+            }) { openApp() }
         }
 
         // the game for everything below: tap to switch
@@ -3652,8 +3870,8 @@ class GameView(private val act: Activity) : View(act) {
         }) { openOpponents(0) }
 
         // everything else
-        val labels = listOf("With friends", "Practice", "Watch", "Cues")
-        val tw = (w - 3f * gap) / 4f
+        val labels = listOf("With friends", "Play online", "Practice", "Watch", "Cues")
+        val tw = (w - 4f * gap) / 5f
         val size = oneSize(labels, 4.6f * u, tw - 20.5f * u)
         val ty = 75f * u
         val th = 17f * u
@@ -3666,12 +3884,25 @@ class GameView(private val act: Activity) : View(act) {
                 when (k) {
                     0 -> { humanAvatar(c, 0, px - 3f * u, cy, 3.7f * u); humanAvatar(c, 1, px + 3f * u, cy, 3.7f * u) }
                     1 -> {
+                        // a globe, and a little tag saying it is new
+                        val r = 4.6f * u
+                        stroke(Pal.TEXT, 0.45f * u)
+                        c.drawCircle(px, cy, r, p)
+                        c.drawLine(px - r, cy, px + r, cy, p)
+                        c.drawOval(px - r * 0.45f, cy - r, px + r * 0.45f, cy + r, p)
+                        c.drawLine(px - r * 0.87f, cy - r * 0.5f, px + r * 0.87f, cy - r * 0.5f, p)
+                        c.drawLine(px - r * 0.87f, cy + r * 0.5f, px + r * 0.87f, cy + r * 0.5f, p)
+                        fill(Pal.GOLD)
+                        c.drawRoundRect(a + tw - 9.5f * u, ty + 1.6f * u, a + tw - 1.6f * u, ty + 5.4f * u, 1.9f * u, 1.9f * u, p)
+                        txt(c, "NEW", a + tw - 5.55f * u, ty + 3.5f * u, 2.2f * u, INK, Paint.Align.CENTER)
+                    }
+                    2 -> {
                         fill(Pal.TEXT)
                         for (j in 0..2) c.drawCircle(px - 1.1f * u + j * 1.7f * u, cy + u - j * 1.05f * u, 0.34f * u, p)
                         stillBall(c, 0, px - 4.2f * u, cy + 2.6f * u, 2.3f * u, shadow = false)
                         stillBall(c, 3, px + 4.2f * u, cy - 2.4f * u, 2.3f * u, shadow = false)
                     }
-                    2 -> eye(c, px, cy, 5.6f * u, Pal.PANEL_HI)
+                    3 -> eye(c, px, cy, 5.6f * u, Pal.PANEL_HI)
                     else -> {
                         val ang = -0.489f
                         val len = 15f * u
@@ -3682,8 +3913,9 @@ class GameView(private val act: Activity) : View(act) {
             }) {
                 when (k) {
                     0 -> screen = Screen.FRIENDS
-                    1 -> if (!simBusy()) { watch = false; screen = Screen.DRILLS }
-                    2 -> screen = Screen.WATCH
+                    1 -> if (!simBusy()) { watch = false; openOnline() }
+                    2 -> if (!simBusy()) { watch = false; screen = Screen.DRILLS }
+                    3 -> screen = Screen.WATCH
                     else -> screen = Screen.CUES
                 }
             }
@@ -3695,11 +3927,14 @@ class GameView(private val act: Activity) : View(act) {
         btn(il + 3f * u, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
         val x = frameX()
         val w = frameW()
-        val gw = (w - 6f * u) / 3f
+        val gw3 = (w - 6f * u) / 3f
         val names = arrayOf("One phone", "Two phones", "Tournament")
-        val subs = arrayOf("Take turns", "Wi-Fi or Bluetooth", "Knockout")
-        for (k in 0..2) {
-            val a = x + k * (gw + 3f * u)
+        val subs = arrayOf("Take turns", if (!inBrowser) "Wi-Fi or Bluetooth" else if (apkLink != null) "Open the app" else "In the Android app", "Knockout")
+        // a phone that cannot run the app (an iPhone) is not offered two phones at all
+        val shown = if (inBrowser && noApp) listOf(0, 2) else listOf(0, 1, 2)
+        val gw = if (shown.size == 3) gw3 else (w - 3f * u) / 2f
+        for ((slot, k) in shown.withIndex()) {
+            val a = x + slot * (gw + 3f * u)
             val m = a + gw / 2f
             val y = 35f * u
             art(a, 17f * u, gw, 53f * u, { c, held ->
@@ -3746,7 +3981,7 @@ class GameView(private val act: Activity) : View(act) {
             }) {
                 when (k) {
                     0 -> newGame { watch = false; startGame(Mode.TWO_PLAYER) }
-                    1 -> if (!simBusy()) { watch = false; openNearby() }
+                    1 -> if (inBrowser) twoPhonesInApp() else if (!simBusy()) { watch = false; openNearby() }
                     else -> openTourney()
                 }
             }
@@ -4064,7 +4299,14 @@ class GameView(private val act: Activity) : View(act) {
                             txt(c, labels[q], bx + bw / 2f, 77f * u, ls, Pal.TEXT, Paint.Align.CENTER)
                         }) {
                             if (q == 1) look()
-                            else prompt("Player ${k + 1} name", if (k == 0) store.p1 else store.p2) { if (k == 0) store.p1 = it else store.p2 = it; store.save() }
+                            else prompt("Player ${k + 1} name", if (k == 0) store.p1 else store.p2) {
+                                if (k == 0) {
+                                    store.p1 = it
+                                    // tied together: the online name follows player 1
+                                    if (store.netAsP1) store.netName = it
+                                } else store.p2 = it
+                                store.save()
+                            }
                         }
                     }
                 }
@@ -4848,6 +5090,10 @@ class GameView(private val act: Activity) : View(act) {
             y += 12.5f * u
             btn(x, y, w, 10f * u, "Sound: " + soundName()) { cycleSound() }
             y += 12.5f * u
+            if (mouse) {
+                btn(x, y, w, 10f * u, "Mouse controls") { paused = false; controls = true }
+                y += 12.5f * u
+            }
             if (tall) {
                 btn(x, y, w, 10f * u, "Replay last shot") {
                     if (shots.isEmpty()) toast("No shots to replay yet") else { paused = false; showReplay(shots.size - 1) }
@@ -5146,6 +5392,52 @@ class GameView(private val act: Activity) : View(act) {
      */
     var mouse = false
 
+    /** The mouse controls, on a card over the game: shown at the first game played with a mouse, and from the pause menu. */
+    private var controls = false
+    private val webPrefs by lazy { act.getSharedPreferences("web", android.content.Context.MODE_PRIVATE) }
+
+    /** Set by the browser: there is no Wi-Fi or Bluetooth link to other phones from a web page. */
+    var inBrowser = false
+
+    /** Set by the browser on a phone that cannot run the Android app. */
+    var noApp = false
+
+    /**
+     * Where the browser on an Android phone sends "Open the app": Chrome opens Moonrack if it is
+     * installed, and otherwise downloads it.
+     */
+    private fun appIntent(apk: String): String =
+        "intent://open#Intent;scheme=moonrack;package=dev.rackrun.pool;S.browser_fallback_url=" + jsEscape(apk) + ";end"
+
+    private fun jsEscape(s: String): String = s.replace(":", "%3A").replace("/", "%2F")
+
+    private fun openApp() {
+        val url = apkLink ?: return
+        act.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(appIntent(url))))
+    }
+
+    /** Two phones play over Wi-Fi or Bluetooth, which only the app can reach: say so, with the app a tap away. */
+    private fun twoPhonesInApp() {
+        if (apkLink != null) {
+            AlertDialog.Builder(act)
+                .setTitle("Play on two phones in the app")
+                .setMessage("Two phones connect over Wi-Fi or Bluetooth in the Moonrack Android app. Open it, or get it if it isn't on this phone yet.")
+                .setPositiveButton("Open the app") { _, _ -> openApp() }
+                .setNegativeButton("Close", null)
+                .show()
+            return
+        }
+        val b = AlertDialog.Builder(act)
+            .setTitle("Two phones need the app")
+            .setMessage("A web page can't connect to another phone over Wi-Fi or Bluetooth, so playing on two phones works in the Moonrack Android app. Here you can take turns on one device, or play the computer.\n\nPlaying online from the browser is coming.")
+        val url = apkLink
+        if (url != null) {
+            b.setPositiveButton("Get the app") { _, _ -> act.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+            b.setNegativeButton("Close", null)
+        } else b.setPositiveButton("OK", null)
+        b.show()
+    }
+
     /** Set by the browser on an Android phone: where the app's APK downloads from. */
     var apkLink: String? = null
 
@@ -5164,7 +5456,7 @@ class GameView(private val act: Activity) : View(act) {
     private fun restPower(): Float = if (mouse && !aiTurn && lag < 0) keptPower[game.current.coerceIn(0, 1)] else 0f
 
     private fun mouseCanAim(): Boolean =
-        screen == Screen.GAME && !paused && phase == Phase.AIM && !aiTurn && replay < 0 && lag < 0 && rush < 0 && !spinOpen
+        screen == Screen.GAME && !paused && !controls && phase == Phase.AIM && !aiTurn && replay < 0 && lag < 0 && rush < 0 && !spinOpen
 
     /** The right button, pressed or dragged: points the cue at the mouse. */
     fun mouseAim(x: Float, y: Float) {
@@ -5173,6 +5465,15 @@ class GameView(private val act: Activity) : View(act) {
         angle = atan2(y - (oy + c.y * sc), x - (ox + c.x * sc))
         tapAimed = true
         invalidate()
+    }
+
+    /** The mouse pointer to show at ([x], [y]): 0 the arrow, 1 an open hand over a ball in hand, 2 a closed hand moving it. */
+    fun mouseCursor(x: Float, y: Float): Int {
+        if (touchMode == T_CUE) return 2
+        if (!mouseCanAim() || !game.ballInHand) return 0
+        val c = world.balls[0]
+        if (c.potted) return 0
+        return if (hypot(x - (ox + c.x * sc), y - (oy + c.y * sc)) < max(2.4f * Table.R * sc, 5f * u)) 1 else 0
     }
 
     /** The wheel: fine aim, by [notches] (one click of a wheel is about one). */
@@ -5192,7 +5493,7 @@ class GameView(private val act: Activity) : View(act) {
 
     /** A double click: takes the shot at the power set on the bar. */
     fun mouseShoot() {
-        if (screen != Screen.GAME || paused || phase != Phase.AIM || aiTurn || replay >= 0 || rush >= 0) return
+        if (screen != Screen.GAME || paused || controls || phase != Phase.AIM || aiTurn || replay >= 0 || rush >= 0) return
         if (power <= 0.03f) {
             toast("Click the power bar to set the power, then double-click")
             return
@@ -5204,6 +5505,10 @@ class GameView(private val act: Activity) : View(act) {
     }
 
     private fun gameDown(x: Float, y: Float) {
+        if (controls) {
+            controls = false
+            return
+        }
         if (paused) {
             // a touch anywhere off the pause menu's buttons carries on with the game
             paused = false
@@ -5246,7 +5551,15 @@ class GameView(private val act: Activity) : View(act) {
                 power = if (mouse) powerAtY(y) else 0f
             }
             onWheel(x) -> touchMode = T_WHEEL
-            game.ballInHand && hypot(x - cx, y - cy) < max(2.4f * Table.R * sc, 5f * u) -> touchMode = T_CUE
+            // a finger takes the ball from a little way off, so it need not cover it; the ball stays where it is
+            game.ballInHand && hypot(x - cx, y - cy) < (if (mouse) max(2.4f * Table.R * sc, 5f * u) else max(3f * Table.R * sc, 7f * u)) -> {
+                touchMode = T_CUE
+                cueLX = x
+                cueLY = y
+                cueLT = android.os.SystemClock.uptimeMillis()
+                cueGain = 0.3f
+                cueSlide = false
+            }
             else -> {
                 if (game.needsCall(world)) {
                     for (i in Table.pockets.indices) {
@@ -5281,12 +5594,31 @@ class GameView(private val act: Activity) : View(act) {
                 turnWheel(y - lastY)
             }
             T_CUE -> {
-                val nx = (x - ox) / sc
-                val ny = (y - oy) / sc
-                if (game.canPlace(world, nx, ny)) {
-                    c.x = nx
-                    c.y = ny
+                val nx: Float
+                val ny: Float
+                if (mouse) {
+                    // the pointer is small: the ball goes where it is
+                    nx = (x - ox) / sc
+                    ny = (y - oy) / sc
+                } else {
+                    // a finger moves the ball by its own movement, slowly for a slow finger, for placing it exactly
+                    val t = android.os.SystemClock.uptimeMillis()
+                    val dt = max(1L, t - cueLT) / 1000f
+                    val speed = hypot(x - cueLX, y - cueLY) / u / dt
+                    val want = 0.3f + 0.7f * ((speed - 15f) / 45f).coerceIn(0f, 1f)
+                    cueGain += (want - cueGain) * 0.35f
+                    nx = c.x + (x - cueLX) * cueGain / sc
+                    ny = c.y + (y - cueLY) * cueGain / sc
+                    cueLX = x
+                    cueLY = y
+                    cueLT = t
                 }
+                val at = game.resolvePlace(world, c.x, c.y, nx, ny)
+                if (at != null) {
+                    cueSlide = abs(at[0] - nx) + abs(at[1] - ny) > 0.02f * Table.R
+                    c.x = at[0]
+                    c.y = at[1]
+                } else cueSlide = true
             }
             T_AIM -> if (moved) {
                 val a = atan2(y - (oy + c.y * sc), x - (ox + c.x * sc))
@@ -5437,6 +5769,7 @@ class GameView(private val act: Activity) : View(act) {
         val quiet = screen == Screen.GAME && (paused || phase == Phase.OVER)
         if (bannerT > 0f && !quiet) drawBanner(c, banner, min(1f, bannerT / 0.4f), Pal.TEXT, bannerLen - bannerT)
         else if (screen == Screen.GAME && praiseT > 0f && !quiet) drawBanner(c, praise, min(1f, praiseT / 0.6f), if (praiseBig) Pal.GOLD else Pal.IVORY, praiseLen - praiseT)
+        if (screen == Screen.GAME) drawLoupe(c)
         postInvalidateOnAnimation()
     }
 
@@ -5490,12 +5823,15 @@ class GameView(private val act: Activity) : View(act) {
             Screen.REPLAYS -> drawReplays(c)
             Screen.DRILLS -> drawDrills(c)
             Screen.NEARBY -> drawNearby(c)
+            Screen.ONLINE -> drawOnline(c)
             Screen.TOURNEY -> drawTourney(c)
             Screen.CREDITS -> drawCredits(c)
             Screen.GAME -> {
                 // while the bar is past 100% everything that shows the aim (cue, line, ghost ball) trembles with it
                 aimTrue = angle
-                val live = (phase == Phase.AIM || phase == Phase.AI_AIM) && !paused && replay < 0
+                // the friend's cue, shown live from their device, trembles the same when they pull past 100%
+                val friendLive = remoteTurn && phase == Phase.AI_THINK && aiShot == null && net?.aimHeard == true
+                val live = (phase == Phase.AIM || phase == Phase.AI_AIM || friendLive) && !paused && replay < 0
                 if (live) angle += shakeNow()
                 // a replay is drawn by showing its own copy of the table in place of the live one
                 val real = world
@@ -5754,7 +6090,7 @@ class GameView(private val act: Activity) : View(act) {
     /** The pause panel: a title and four buttons, its middle level with the table's. */
     private fun pauseTop(): Float = oy + Table.H * sc / 2 - pauseH() / 2
 
-    private fun pauseH(): Float = (PAUSE_H + if (tall) 12.5f else 0f) * u
+    private fun pauseH(): Float = (PAUSE_H + (if (tall) 12.5f else 0f) + (if (mouse) 12.5f else 0f)) * u
 
     /**
      * A notice or a word of praise in snooker: it pops up over the top middle of the board and fades away.
@@ -5784,6 +6120,69 @@ class GameView(private val act: Activity) : View(act) {
         }
         txt(c, text, x, y, size, Pal.alpha(if (notice) 0xFF1A1405.toInt() else color, a), Paint.Align.CENTER, true, w - 4.5f * u)
         c.restore()
+    }
+
+    /**
+     * While a finger covers the ball in hand it is shown twice the size, with the balls round it, in the notice
+     * place at the top middle: above the table, and only for as long as the finger is down.
+     */
+    /** Where a ball in hand may go after a break or an in-off: behind the head string, or in the D. */
+    private fun drawKitchen(c: Canvas, width: Float) {
+        stroke(0x70FFFFFF, width)
+        if (Table.snooker) {
+            val dr = Table.D_R * sc
+            c.drawArc(ox + Table.HEAD_X * sc - dr, oy + Table.H / 2 * sc - dr, ox + Table.HEAD_X * sc + dr, oy + Table.H / 2 * sc + dr, 90f, 180f, false, p)
+            c.drawLine(ox + Table.HEAD_X * sc, oy + Table.H / 2 * sc - dr, ox + Table.HEAD_X * sc, oy + Table.H / 2 * sc + dr, p)
+        } else {
+            c.drawLine(ox + Table.HEAD_X * sc, oy, ox + Table.HEAD_X * sc, oy + Table.H * sc, p)
+        }
+    }
+
+    private fun drawLoupe(c: Canvas) {
+        val cb = world.balls[0]
+        val bx = ox + cb.x * sc
+        val by = oy + cb.y * sc
+        val want = touchMode == T_CUE && !mouse && !cb.potted && !paused && hypot(cueLX - bx, cueLY - by) < 8f * u
+        loupeK = if (want) min(1f, loupeK + 1f / 60f / 0.12f) else max(0f, loupeK - 1f / 60f / 0.15f)
+        if (loupeK <= 0f) return
+        val mid = ox + Table.W * sc / 2
+        val w = 26f * u
+        val l = mid - w / 2
+        val t = 1f * u
+        val b = 12f * u
+        val cy = (t + b) / 2
+        val layer = if (loupeK < 1f) c.saveLayerAlpha(l - u, 0f, l + w + u, b + u, (loupeK * 255).toInt()) else -1
+        panel(c, l, t, l + w, b, 2f * u, 0xFF0C1411.toInt())
+        c.save()
+        c.clipRect(l + 0.3f * u, t + 0.3f * u, l + w - 0.3f * u, b - 0.3f * u)
+        c.translate(mid, cy)
+        c.scale(2f, 2f)
+        c.translate(-bx, -by)
+        val m = TableArt.RAIL * sc
+        c.drawBitmap(tableBmp!!, ox - m, oy - m, bp)
+        // the line or the D it must stay behind, at the same width on the screen as on the table
+        if (game.kitchen) drawKitchen(c, max(1.5f, 0.3f * u) / 2f)
+        val sk = skin!!
+        for (ball in world.balls) if (!ball.potted) sk.draw(c, ball, ox + ball.x * sc, oy + ball.y * sc, 1f)
+        c.restore()
+        // the ring and four ticks on the ball, red while it is pressed against something
+        val r = Table.R * sc * 2f
+        val ink = if (cueSlide) Pal.RED else Pal.GOLD
+        // kept inside the magnifier: nothing of it reaches the table
+        c.save()
+        c.clipRect(l + 0.3f * u, t + 0.3f * u, l + w - 0.3f * u, b - 0.3f * u)
+        stroke(ink, 0.3f * u)
+        c.drawCircle(mid, cy, r * 1.3f, p)
+        for (k in 0..3) {
+            val a = k * PI.toFloat() / 2
+            c.drawLine(mid + cos(a) * r * 1.45f, cy + sin(a) * r * 1.45f, mid + cos(a) * r * 1.85f, cy + sin(a) * r * 1.85f, p)
+        }
+        c.restore()
+        stroke(Pal.GOLD, 0.3f * u)
+        c.drawRoundRect(l, t, l + w, b, 2f * u, 2f * u, p)
+        txt(c, "×2", l + w - 1.2f * u, b - 1.4f * u, 1.9f * u, Pal.GOLD, Paint.Align.RIGHT)
+        if (layer >= 0) c.restoreToCount(layer)
+        invalidate()
     }
 
     private fun drawBanner(c: Canvas, text: String, k: Float, color: Int, age: Float) {
@@ -5826,17 +6225,7 @@ class GameView(private val act: Activity) : View(act) {
         val human = !aiTurn
         val aiming = phase == Phase.AIM && human && !paused && lag != 2 && replay < 0
 
-        if (game.kitchen && game.ballInHand && aiming) {
-            stroke(0x70FFFFFF, max(1.5f, 0.3f * u))
-            if (Table.snooker) {
-                // the D, where the cue ball may go
-                val dr = Table.D_R * sc
-                c.drawArc(ox + Table.HEAD_X * sc - dr, oy + Table.H / 2 * sc - dr, ox + Table.HEAD_X * sc + dr, oy + Table.H / 2 * sc + dr, 90f, 180f, false, p)
-                c.drawLine(ox + Table.HEAD_X * sc, oy + Table.H / 2 * sc - dr, ox + Table.HEAD_X * sc, oy + Table.H / 2 * sc + dr, p)
-            } else {
-                c.drawLine(ox + Table.HEAD_X * sc, oy, ox + Table.HEAD_X * sc, oy + Table.H * sc, p)
-            }
-        }
+        if (game.kitchen && game.ballInHand && aiming) drawKitchen(c, max(1.5f, 0.3f * u))
         if (lag < 0 && game.needsCall(world) && (aiming || game.calledPocket >= 0)) {
             for (i in Table.pockets.indices) {
                 val pk = Table.pockets[i]
@@ -5859,7 +6248,9 @@ class GameView(private val act: Activity) : View(act) {
             c.drawOval(x - r * 1.02f, y - r * 0.98f, x + r * 1.02f, y + r * 0.98f, p)
         }
 
-        if (aiming && touchMode != T_CUE || phase == Phase.AI_AIM && !paused && replay < 0) {
+        // the friend lining up their shot on their own device: their cue and lines, as they move them
+        val friendAims = remoteTurn && phase == Phase.AI_THINK && aiShot == null && net?.aimHeard == true && !paused && replay < 0
+        if (aiming && touchMode != T_CUE || (phase == Phase.AI_AIM || friendAims) && !paused && replay < 0) {
             // the lines end at the table's edge, never over the name cards
             val m = TableArt.RAIL * sc
             c.save()
@@ -5887,8 +6278,21 @@ class GameView(private val act: Activity) : View(act) {
 
         val cb = world.balls[0]
         if (game.ballInHand && aiming && !cb.potted) {
-            stroke(Pal.GOLD, 0.35f * u)
-            c.drawCircle(ox + cb.x * sc, oy + cb.y * sc, r * (1.5f + 0.15f * sin(clock * 5f)), p)
+            val bx = ox + cb.x * sc
+            val by = oy + cb.y * sc
+            if (touchMode == T_CUE) {
+                // held: a steady ring, red while pressed against a ball or a cushion
+                stroke(if (cueSlide) Pal.RED else Pal.GOLD, 0.35f * u)
+                c.drawCircle(bx, by, r * 1.35f, p)
+                if (!mouse) {
+                    // a thread to the finger: the ball follows its movement, not its place
+                    stroke(Pal.alpha(Pal.GOLD, 110), 0.2f * u)
+                    c.drawLine(bx, by, cueLX, cueLY, p)
+                }
+            } else {
+                stroke(Pal.GOLD, 0.35f * u)
+                c.drawCircle(bx, by, r * (1.5f + 0.15f * sin(clock * 5f)), p)
+            }
         }
 
         // the cue stays out of the band the score panels sit in: it would show through them
@@ -5896,7 +6300,7 @@ class GameView(private val act: Activity) : View(act) {
         if (tall) c.clipRect(0f, 0f, stripL() - 1f * u, vh) else c.clipRect(0f, 12f * u, vw, vh)
         if (replay >= 0) {
             // no cue in a replay
-        } else if (!cb.potted && !paused && (phase == Phase.AIM || phase == Phase.STRIKE || phase == Phase.AI_AIM)) {
+        } else if (!cb.potted && !paused && (phase == Phase.AIM || phase == Phase.STRIKE || phase == Phase.AI_AIM || friendAims)) {
             val a = if (phase == Phase.STRIKE) pAngle else angle
             val pull = shownPull()
             val along = (Table.R * 1.12f + pull * 0.34f) * sc
@@ -5940,6 +6344,8 @@ class GameView(private val act: Activity) : View(act) {
             val top = pauseTop()
             panel(c, cx - 30f * u, top, cx + 30f * u, top + pauseH(), 3f * u)
             txt(c, "PAUSED", cx, top + 8f * u, 7f * u, Pal.GOLD, Paint.Align.CENTER)
+        } else if (controls) {
+            drawControls(c)
         } else if (lag >= 0) {
             drawLag(c)
         } else if (phase == Phase.OVER && replay < 0 && drill != null && mode == Mode.PRACTICE) {
@@ -5967,6 +6373,32 @@ class GameView(private val act: Activity) : View(act) {
                 txt(c, formatName(matchFormat) + need + "  ·  " + overReason, vw / 2, 50.5f * u, 2.8f * u, Pal.DIM, Paint.Align.CENTER, false, 88f * u)
             }
         }
+    }
+
+    /** How the mouse plays, beside a sketch of the bar and the table each line is about. */
+    private fun drawControls(c: Canvas) {
+        fill(0xC4060A08.toInt())
+        c.drawRect(0f, 0f, vw, vh, p)
+        val cx = ox + Table.W * sc / 2
+        val w = 104f * u
+        val top = oy + Table.H * sc / 2 - 30f * u
+        panel(c, cx - w / 2, top, cx + w / 2, top + 60f * u, 3f * u)
+        txt(c, "MOUSE CONTROLS", cx, top + 9f * u, 5f * u, Pal.GOLD, Paint.Align.CENTER)
+        val rows = arrayOf(
+            "Right-click" to "point the cue there  ·  hold and drag to sweep the aim",
+            "Wheel" to "fine aim, or the fine-aim bar on the right",
+            "Power bar" to "click or drag to set the power  ·  it stays for your next shot",
+            "Double-click" to "take the shot",
+            "Esc" to "pause",
+        )
+        var y = top + 19f * u
+        val kx = cx - w / 2 + 6f * u
+        for ((k, v) in rows) {
+            txt(c, k, kx, y, 3.2f * u, Pal.TEXT)
+            txt(c, v, kx + 22f * u, y, 2.9f * u, Pal.DIM, Paint.Align.LEFT, false, w - 32f * u)
+            y += 7f * u
+        }
+        txt(c, "click anywhere to play", cx, top + 56f * u, 2.6f * u, Pal.DIM, Paint.Align.CENTER, false)
     }
 
     private val gentleKey = FloatArray(6) { Float.NaN }

@@ -64,3 +64,14 @@ internal object Math {
 
 /** Kotlin's @Volatile is for the JVM; the browser has one thread, so here it means nothing. */
 internal annotation class Volatile
+
+private fun jsCopy(t: String) {
+    js("""{
+        const fallback = () => { const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
+            try { document.execCommand('copy'); } catch (e) {} a.remove(); };
+        if (navigator.clipboard && isSecureContext) navigator.clipboard.writeText(t).catch(fallback); else fallback();
+    }""")
+}
+
+/** Puts [text] on the clipboard, such as a code to send to a friend. */
+internal fun copyText(act: android.app.Activity, text: String) = jsCopy(text)

@@ -1,0 +1,13 @@
+# Moonrack's matchmaker for playing online: it pairs two players and passes their game's messages
+# between them. Put online with `npx wrangler deploy` from this folder; it answers at play.moonrack.workers.dev.
+name = "play"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]

@@ -6,7 +6,8 @@ import android.content.Intent
 import android.view.View
 import android.widget.EditText
 
-private fun jsOpen(url: String) { js("window.open(url, '_blank', 'noopener')") }
+// an intent:// link (open the Android app) only works from the page itself, not a new tab
+private fun jsOpen(url: String) { js("url.startsWith('intent:') ? (location.href = url) : window.open(url, '_blank', 'noopener')") }
 private fun jsLock(kind: String) { js("{ try { screen.orientation.lock(kind).catch(() => {}); } catch (e) {} }") }
 
 open class Activity : Context() {

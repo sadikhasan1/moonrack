@@ -152,6 +152,73 @@ class EightBall(val mode: Mode, val callPocket: Boolean, val game: Game = Game.E
         return true
     }
 
+    /**
+     * Where a ball in hand goes when it is moved from ([fx], [fy]) towards ([x], [y]): that spot when it is free;
+     * else pushed out of the balls it would overlap and kept off the cushions, so it slides round a ball or along
+     * a cushion; else the nearest free spot close by. Null when there is none, and the ball stays where it is.
+     */
+    fun resolvePlace(world: World, fx: Float, fy: Float, x: Float, y: Float): FloatArray? {
+        if (canPlace(world, x, y)) return floatArrayOf(x, y)
+        var tx = x
+        var ty = y
+        fun keepIn() {
+            tx = tx.coerceIn(R, Table.W - R)
+            ty = ty.coerceIn(R, Table.H - R)
+            if (kitchen) {
+                if (tx > Table.HEAD_X) tx = Table.HEAD_X
+                if (snooker) {
+                    val dx = tx - Table.HEAD_X
+                    val dy = ty - Table.H / 2
+                    val d = kotlin.math.sqrt(dx * dx + dy * dy)
+                    if (d > Table.D_R) { tx = Table.HEAD_X + dx / d * Table.D_R; ty = Table.H / 2 + dy / d * Table.D_R }
+                }
+            }
+        }
+        keepIn()
+        // the spot asked for, on the table: the cushions only stop it, they are never a reason not to move
+        val kx = tx
+        val ky = ty
+        val min = 2f * R * 1.002f
+        repeat(4) {
+            for (i in 1 until BALLS) {
+                val b = world.balls[i]
+                if (b.potted) continue
+                var dx = tx - b.x
+                var dy = ty - b.y
+                var d = kotlin.math.sqrt(dx * dx + dy * dy)
+                if (d >= min) continue
+                // pushed straight out, away from where it came from when it sits right on the ball
+                if (d < 1e-6f) { dx = fx - b.x; dy = fy - b.y; d = kotlin.math.sqrt(dx * dx + dy * dy); if (d < 1e-6f) { dx = 1f; dy = 0f; d = 1f } }
+                tx = b.x + dx / d * min
+                ty = b.y + dy / d * min
+            }
+            keepIn()
+        }
+        if (!canPlace(world, tx, ty)) {
+            // squeezed between balls: the nearest free spot in rings round the one asked for
+            var best: FloatArray? = null
+            var bestD = Float.MAX_VALUE
+            for (ring in 1..8) {
+                val rad = R * ring / 4f
+                for (k in 0 until 16) {
+                    val a = k * (2.0 * kotlin.math.PI / 16).toFloat()
+                    val px = kx + rad * kotlin.math.cos(a)
+                    val py = ky + rad * kotlin.math.sin(a)
+                    if (!canPlace(world, px, py)) continue
+                    val d = (px - fx) * (px - fx) + (py - fy) * (py - fy)
+                    if (d < bestD) { bestD = d; best = floatArrayOf(px, py) }
+                }
+                if (best != null) break
+            }
+            val bb = best ?: return null
+            tx = bb[0]; ty = bb[1]
+        }
+        // never through a cluster: a spot far from the one asked for is no move at all
+        val off = (tx - kx) * (tx - kx) + (ty - ky) * (ty - ky)
+        if (off > (2.2f * R) * (2.2f * R)) return null
+        return floatArrayOf(tx, ty)
+    }
+
     /** Puts the cue ball back on the table at the head spot, or the nearest free place to it. */
     fun placeCueDefault(world: World) {
         val c = world.balls[0]

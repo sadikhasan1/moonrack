@@ -54,8 +54,16 @@ tasks.register<Sync>("site") {
             for (r in refs) t = t.replace(r, "$r?v=$v")
             f.writeText(t)
         }
-        stamp("index.html", "moonrack.mjs", "audio.js")
+        stamp("index.html", "moonrack.mjs", "audio.js", "net.js")
         stamp("moonrack.mjs", "./moonrack.import-object.mjs", "./moonrack.wasm")
         stamp("moonrack.import-object.mjs", "./moonrack.js-builtins.mjs")
+        // the offline copy: every file of this build, the stamped ones by their stamped names
+        val stamped = setOf("audio.js", "net.js", "moonrack.mjs", "moonrack.import-object.mjs", "moonrack.js-builtins.mjs", "moonrack.wasm")
+        val files = listOf("./") + dir.walkTopDown().filter { it.isFile && it.name != "sw.js" && it.name != "index.html" }
+            .map { it.relativeTo(dir).invariantSeparatorsPath }
+            .map { if (it in stamped) "$it?v=$v" else it }.sorted()
+        val sw = dir.resolve("sw.js")
+        sw.writeText(sw.readText().replace("__VERSION__", v)
+            .replace("__FILES__", files.joinToString(",\n  ", "[\n  ", "\n]") { "'$it'" }))
     }
 }

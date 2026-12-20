@@ -69,3 +69,9 @@ internal class Buzzer(act: Activity) {
 
     fun long() = go { VibrationEffect.createOneShot(450, VibrationEffect.DEFAULT_AMPLITUDE) }
 }
+
+/** Puts [text] on the clipboard, such as a code to send to a friend. */
+internal fun copyText(act: Activity, text: String) {
+    val cm = act.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+    cm.setPrimaryClip(android.content.ClipData.newPlainText("Moonrack code", text))
+}

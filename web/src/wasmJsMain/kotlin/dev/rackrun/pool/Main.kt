@@ -15,16 +15,20 @@ private fun jsSetup(
     frame: () -> Unit,
     back: () -> Unit,
     hide: () -> Unit,
-) { js("window.moonSetup(resize, pointer, aim, wheel, shoot, frame, back, hide)") }
+    cursor: (Double, Double) -> Int,
+) { js("window.moonSetup(resize, pointer, aim, wheel, shoot, frame, back, hide, cursor)") }
 
 private fun jsMainCtx(): Ctx2D = js("window.moonCtx()")
 private fun jsAndroid(): Boolean = js("/Android/i.test(navigator.userAgent)")
+private fun jsApple(): Boolean = js("/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)")
 private fun jsNow(): Double = js("performance.now()")
 
 /** The web page's game: one GameView on one canvas, as the app's MainActivity has it. */
 fun main() {
     val act = Activity()
     val view = GameView(act)
+    view.inBrowser = true
+    view.noApp = jsApple()
     if (jsAndroid()) view.apkLink = "https://github.com/sadikhasan1/moonrack/releases/latest/download/Moonrack.apk"
     view.applyRotation()
     var canvas: Canvas? = null
@@ -74,5 +78,6 @@ fun main() {
         },
         back = { view.onBack() },
         hide = { view.onHostPause() },
+        cursor = { x, y -> view.mouseCursor(x.toFloat(), y.toFloat()) },
     )
 }
