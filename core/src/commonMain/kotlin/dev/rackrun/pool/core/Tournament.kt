@@ -28,7 +28,7 @@ class Tournament(val entrants: List<Entrant>, val kind: Int, val format: Int, se
         entrants.size <= 4 -> 4
         else -> 8
     }
-    val rounds: Int = Integer.numberOfTrailingZeros(size)
+    val rounds: Int = size.countTrailingZeroBits()
     val matches = ArrayList<Match>()
 
     init {
@@ -40,12 +40,12 @@ class Tournament(val entrants: List<Entrant>, val kind: Int, val format: Int, se
         // one, and the second places go to the halves in turn, so the byes are spread as well
         val order = entrants.indices.shuffled(Random(seed))
         val firsts = matches.filter { it.round == 0 }
-        val bits = Integer.numberOfTrailingZeros(firsts.size)
+        val bits = firsts.size.countTrailingZeroBits()
         for ((k, e) in order.withIndex()) {
             if (k < firsts.size) firsts[k].a = e
             else {
                 val j = k - firsts.size
-                firsts[if (bits == 0) 0 else Integer.reverse(j) ushr (32 - bits)].b = e
+                firsts[if (bits == 0) 0 else reverseBits(j) ushr (32 - bits)].b = e
             }
         }
         settleByes()

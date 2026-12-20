@@ -674,8 +674,8 @@ object Ai {
         val lose = 5f + prof.caution * 5f
         val plans = ArrayList<Plan>()
         // a slow phone looks at fewer shots, and never thinks its way through the shot clock
-        val t0 = System.nanoTime()
-        fun late(seconds: Float) = System.nanoTime() - t0 > seconds * 1e9f
+        val t0 = nanoTime()
+        fun late(seconds: Float) = nanoTime() - t0 > seconds * 1e9f
         fun tryPot(c: Cand, pm: Float, tf: Float, sf: Float): Plan? {
             if (late(3f)) return null
             val p = (pace(c, cue) * pm * arm).coerceIn(0.1f, 1f)
@@ -751,17 +751,12 @@ object Ai {
         return best
     }
 
-    /** Threads for [lookAhead], leaving some of the phone's cores to the screen. */
-    private val minds = min(4, Runtime.getRuntime().availableProcessors() - 2)
-    private val pool by lazy {
-        java.util.concurrent.Executors.newFixedThreadPool(minds) { r -> Thread(r, "think").also { it.isDaemon = true } }
-    }
 
     /** Does the [jobs] side by side and returns what they gave, in their order, so the choice is the same as if they were done one by one. */
     private fun together(jobs: List<() -> Plan?>): List<Plan?> {
-        if (minds < 2 || jobs.size < 2) return jobs.map { it() }
+        if (jobs.size < 2) return jobs.map { it() }
         val max = chasing.get()
-        return pool.invokeAll(jobs.map { job -> java.util.concurrent.Callable { chasing.set(max); job() } }).map { it.get() }
+        return sideBySide(jobs.map { job -> { chasing.set(max); job() } })
     }
 
     private val PACES = floatArrayOf(1.05f, 1.2f, 1.42f)
@@ -1219,7 +1214,7 @@ object Ai {
     }
 
     /** Set by [think] for the shot being worked out: the player is on for a maximum. */
-    private val chasing = ThreadLocal.withInitial { false }
+    private val chasing = ThreadFlag()
 
     /** What position on each colour is worth after a red, yellow to black. */
     private val COLOUR_WORTH = floatArrayOf(0.55f, 0.6f, 0.7f, 0.9f, 1.3f, 1.7f)

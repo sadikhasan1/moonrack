@@ -1,15 +1,16 @@
 package dev.rackrun.pool.core
 
+import kotlin.jvm.JvmField
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
 
 import kotlin.random.Random
 
-// StrictMath, not Math: two phones playing over a link must work a shot out to the same bits,
-// and only StrictMath's sine and cosine are the same on every phone and Android version.
-private fun cos(x: Float): Float = StrictMath.cos(x.toDouble()).toFloat()
-private fun sin(x: Float): Float = StrictMath.sin(x.toDouble()).toFloat()
+// Trig, not kotlin.math: two devices playing over a link must work a shot out to the same bits,
+// on every phone, Android version and browser, so sine and cosine are worked out here.
+private fun cos(x: Float): Float = Trig.cos(x.toDouble()).toFloat()
+private fun sin(x: Float): Float = Trig.sin(x.toDouble()).toFloat()
 
 private val R: Float get() = Table.R
 

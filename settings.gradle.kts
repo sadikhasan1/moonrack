@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "moonrack"
 include(":app")
+include(":core")

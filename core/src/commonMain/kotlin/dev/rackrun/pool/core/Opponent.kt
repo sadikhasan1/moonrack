@@ -219,8 +219,8 @@ class AiProfile(
             name: String, nick: String, country: String, discipline: String, rating: Int, pace: Float, power: Int,
             flair: Float, caution: Float, extra: Int = 0, looks: IntArray? = null,
         ): AiProfile {
-            val h = name.hashCode()
-            fun pick(div: Int, n: Int) = Math.floorMod(h / div, n)
+            val h = javaHash(name)
+            fun pick(div: Int, n: Int) = (h / div).mod(n)
             val skill = (rating / 11).coerceIn(5, 9)
             val cue = CueConfig(
                 name.substringAfterLast(' ') + " Cue", power, skill, (rating - 86).coerceIn(5, 10), 6,

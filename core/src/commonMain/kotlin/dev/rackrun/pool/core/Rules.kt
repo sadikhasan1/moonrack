@@ -651,7 +651,7 @@ class EightBall(val mode: Mode, val callPocket: Boolean, val game: Game = Game.E
             // Who plays first is drawn by lot: by the last bits of where the cue ball stopped, which are as
             // good as a coin and the same on both phones of a nearby game.
             val c = world.balls[0]
-            current = Integer.bitCount(c.x.toRawBits() xor c.y.toRawBits()) and 1
+            current = (c.x.toRawBits() xor c.y.toRawBits()).countOneBits() and 1
             respotColour(world, 21)
             colourOn = false
             ballInHand = true
