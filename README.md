@@ -12,6 +12,8 @@
 
 <p align="center">
   <a href="../../releases/latest"><b>Download the latest APK</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://www.supportkori.com/sadikhasan">☕ <b>Support Moonrack</b></a>
 </p>
 
 <p align="center">
@@ -202,9 +204,11 @@ Five tabs, in plain words:
   <img src="docs/cues.png" alt="The cue workshop">
 </p>
 
-Seven ready-made cues, or build your own. Spread points across **Force**, **Aim**, **Spin**
-and **Time**, within a 26-point budget or with no limit at all, then choose the shaft, butt,
-wrap, accent colour and inlay.
+A cue of your own, with a name and look drawn at random on your device, and six ready-made ones.
+Spread points across **Force**, **Aim**, **Spin** and **Time** within a 26-point budget, then choose
+the shaft, butt, wrap, accent colour and inlay. In a two-player game on one phone, player 2 picks
+their own cue. For games on your own device, **Max every stat** puts every stat at 10; online the
+cue plays within its 26 points.
 
 ## Install
 
@@ -226,6 +230,12 @@ The APK is written to `app/build/outputs/apk/release/`. To run the tests:
 
 Moonrack is plain Kotlin drawn on a single custom view, with no third-party libraries, so
 the project builds with nothing but the Android SDK.
+
+## Support Moonrack
+
+Moonrack is free, with no ads and nothing to buy. If you enjoy it and would like to give something
+back, you can [buy me a coffee on SupportKori](https://www.supportkori.com/sadikhasan) ☕. The coffee
+button on the home screen goes there too.
 
 ## Licence and credits
 

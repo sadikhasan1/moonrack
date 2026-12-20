@@ -3935,6 +3935,40 @@ class GameView(private val act: Activity) : View(act) {
         c.drawCircle(x, y, r * 0.32f, p)
     }
 
+    /** A cup of coffee on its saucer, steaming. */
+    private fun coffee(c: Canvas, x: Float, y: Float, r: Float) {
+        // the cup: wider at the rim, rounded at the foot
+        fill(Pal.TEXT)
+        iconPath.rewind()
+        iconPath.moveTo(x - r * 0.85f, y - r * 0.35f)
+        iconPath.lineTo(x + r * 0.55f, y - r * 0.35f)
+        iconPath.lineTo(x + r * 0.42f, y + r * 0.5f)
+        iconPath.quadTo(x + r * 0.38f, y + r * 0.72f, x + r * 0.12f, y + r * 0.72f)
+        iconPath.lineTo(x - r * 0.42f, y + r * 0.72f)
+        iconPath.quadTo(x - r * 0.68f, y + r * 0.72f, x - r * 0.72f, y + r * 0.5f)
+        iconPath.close()
+        c.drawPath(iconPath, p)
+        // the handle
+        stroke(Pal.TEXT, r * 0.18f)
+        c.drawArc(x + r * 0.28f, y - r * 0.2f, x + r * 0.98f, y + r * 0.45f, -80f, 160f, false, p)
+        // the saucer
+        p.strokeCap = Paint.Cap.ROUND
+        c.drawLine(x - r * 1.05f, y + r * 0.95f, x + r * 0.75f, y + r * 0.95f, p)
+        // steam, in gold
+        stroke(Pal.GOLD, r * 0.14f)
+        p.strokeCap = Paint.Cap.ROUND
+        for (k in 0..2) {
+            val sx = x - r * 0.5f + k * r * 0.38f
+            iconPath.rewind()
+            iconPath.moveTo(sx, y - r * 0.55f)
+            iconPath.quadTo(sx - r * 0.2f, y - r * 0.8f, sx, y - r * 1.0f)
+            iconPath.quadTo(sx + r * 0.2f, y - r * 1.2f, sx, y - r * 1.4f)
+            c.drawPath(iconPath, p)
+        }
+        p.strokeCap = Paint.Cap.BUTT
+        p.style = Paint.Style.FILL
+    }
+
     private fun eye(c: Canvas, x: Float, y: Float, r: Float, ground: Int) {
         fill(Pal.TEXT)
         iconPath.rewind()
@@ -3961,13 +3995,19 @@ class GameView(private val act: Activity) : View(act) {
             card(c, x + w - 11f * u, 5f * u, 11f * u, 11f * u, held)
             gear(c, x + w - 5.5f * u, 10.5f * u, 3.4f * u, Pal.TEXT, Pal.PANEL_HI)
         }) { setTab = TAB_MATCH; screen = Screen.SETTINGS }
+        // a coffee for the maker: support the game, if you would like to
+        val cx0 = x + w - 22f * u - gap
+        art(cx0, 5f * u, 11f * u, 11f * u, { c, held ->
+            card(c, cx0, 5f * u, 11f * u, 11f * u, held)
+            coffee(c, cx0 + 5.5f * u, 10.8f * u, 3.4f * u)
+        }) { openLink(SUPPORT_URL) }
         if (apkLink != null) {
             // the browser on an Android phone: the app itself is a download away
             tp.typeface = Pal.bold
             tp.textSize = 3.4f * u
             val label = "Get the app"
             val bw = tp.measureText(label) + 12f * u
-            val bx = x + w - 11f * u - gap - bw
+            val bx = cx0 - gap - bw
             art(bx, 5f * u, bw, 11f * u, { c, held ->
                 card(c, bx, 5f * u, bw, 11f * u, held)
                 // a down arrow into a tray
@@ -4461,6 +4501,18 @@ class GameView(private val act: Activity) : View(act) {
         btn(il + 3f * u, 3f * u, 16f * u, 8f * u, "‹ Back") { onBack() }
         if (!localBuild) {
             btn(vw - ir - 27f * u, 3f * u, 24f * u, 8f * u, "Credits", K_CHIP) { screen = Screen.CREDITS }
+            // for those who would like to give something back: in the room between the title and the credit
+            tp.typeface = Pal.bold
+            tp.textSize = 6f * u
+            val from = il + 23f * u + tp.measureText("SETTINGS") + 3f * u
+            tp.typeface = Pal.regular
+            tp.textSize = 2.7f * u
+            val to = makerX(vw - ir - 31f * u, 0) - 2.3f * u - 2f * u - tp.measureText("by $MAKER_NAME") - 3f * u
+            val room = to - from
+            if (room >= 20f * u) {
+                val bw = min(36f * u, room)
+                btn(to - bw, 3f * u, bw, 8f * u, if (bw >= 33f * u) "Support Moonrack" else "Support", K_PRIMARY) { openLink(SUPPORT_URL) }
+            }
             // who made it, and where to find them: only in the public build
             for (k in 0..2) {
                 val url = arrayOf(MAKER_SITE, MAKER_GITHUB, MAKER_LINKEDIN)[k]
@@ -7890,6 +7942,8 @@ class GameView(private val act: Activity) : View(act) {
         const val MAKER_GITHUB = "https://github.com/sadikhasan1"
         const val MAKER_LINKEDIN = "https://www.linkedin.com/in/sadik-hasan/"
         const val MAKER_SITE = "https://sadikhasan.com"
+        /** Where players can pay something towards the game, if they would like to. */
+        const val SUPPORT_URL = "https://www.supportkori.com/sadikhasan"
         const val MAX_SAVED = 20
         /**
          * Thickness of the cue on the table, set to a real cue's proportions against the ball: a 13 mm tip
