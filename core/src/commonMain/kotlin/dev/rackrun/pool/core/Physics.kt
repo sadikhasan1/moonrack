@@ -112,6 +112,39 @@ class Ball(val id: Int) {
     fun set(o: Ball) {
         x = o.x; y = o.y; vx = o.vx; vy = o.vy; wx = o.wx; wy = o.wy; s = o.s
         potted = o.potted; pocket = o.pocket; potTime = o.potTime; z = o.z; vz = o.vz
+        // and the way it lies, so a copy of the table looks the same
+        if (!m.contentEquals(o.m)) { o.m.copyInto(m); dirty = true }
+    }
+
+    /** The orientation as a unit quaternion (w, x, y, z) in [q]. */
+    fun quat(q: FloatArray) {
+        val tr = m[0] + m[4] + m[8]
+        if (tr > 0f) {
+            val k = 0.5f / sqrt(tr + 1f)
+            q[0] = 0.25f / k; q[1] = (m[7] - m[5]) * k; q[2] = (m[2] - m[6]) * k; q[3] = (m[3] - m[1]) * k
+        } else if (m[0] > m[4] && m[0] > m[8]) {
+            val k = 2f * sqrt(1f + m[0] - m[4] - m[8])
+            q[0] = (m[7] - m[5]) / k; q[1] = 0.25f * k; q[2] = (m[1] + m[3]) / k; q[3] = (m[2] + m[6]) / k
+        } else if (m[4] > m[8]) {
+            val k = 2f * sqrt(1f + m[4] - m[0] - m[8])
+            q[0] = (m[2] - m[6]) / k; q[1] = (m[1] + m[3]) / k; q[2] = 0.25f * k; q[3] = (m[5] + m[7]) / k
+        } else {
+            val k = 2f * sqrt(1f + m[8] - m[0] - m[4])
+            q[0] = (m[3] - m[1]) / k; q[1] = (m[2] + m[6]) / k; q[2] = (m[5] + m[7]) / k; q[3] = 0.25f * k
+        }
+        // one sign for the same turn, so it is written down the same way each time
+        if (q[0] < 0f) for (i in 0..3) q[i] = -q[i]
+    }
+
+    /** Sets the orientation from a quaternion (w, x, y, z), which need not be quite of unit length. */
+    fun setQuat(w0: Float, x0: Float, y0: Float, z0: Float) {
+        val n = sqrt(w0 * w0 + x0 * x0 + y0 * y0 + z0 * z0)
+        if (n < 1e-6f) return
+        val w = w0 / n; val x = x0 / n; val y = y0 / n; val z = z0 / n
+        m[0] = 1f - 2f * (y * y + z * z); m[1] = 2f * (x * y - z * w); m[2] = 2f * (x * z + y * w)
+        m[3] = 2f * (x * y + z * w); m[4] = 1f - 2f * (x * x + z * z); m[5] = 2f * (y * z - x * w)
+        m[6] = 2f * (x * z - y * w); m[7] = 2f * (y * z + x * w); m[8] = 1f - 2f * (x * x + y * y)
+        dirty = true
     }
 
     fun stop() {

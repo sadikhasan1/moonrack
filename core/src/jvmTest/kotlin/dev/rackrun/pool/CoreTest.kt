@@ -886,6 +886,50 @@ class CoreTest {
         for (i in 10..15) assertTrue(w.balls[i].potted)
     }
 
+    @Test fun orientationSurvivesAQuaternion() {
+        val rng = Random(11)
+        val a = Ball(1); val b = Ball(2); val q = FloatArray(4)
+        repeat(500) {
+            a.rotate((rng.nextFloat() - 0.5f) * 4f, (rng.nextFloat() - 0.5f) * 4f, (rng.nextFloat() - 0.5f) * 4f)
+            a.quat(q)
+            assertTrue(q[0] >= 0f)
+            b.setQuat(q[0], q[1], q[2], q[3])
+            for (i in 0..8) assertEquals("m[$i]", a.m[i], b.m[i], 2e-4f)
+        }
+        // a copy of the table keeps the way each ball lies
+        val w = World(true); w.rack(Random(5))
+        val c = w.copy()
+        for (i in w.balls.indices) assertTrue(w.balls[i].m.contentEquals(c.balls[i].m))
+    }
+
+    @Test fun snookerFullTablePutsColoursBackWhileRedsAreUp() {
+        Table.use(true)
+        try {
+            val w = World(false); w.rack(Random(3), Game.SNOOKER)
+            fun pot(id: Int) { w.log.reset(); w.log.potted += id; w.balls[id].potted = true; w.balls[id].pocket = 2 }
+            // the free table leaves a potted colour down
+            val free = EightBall(Mode.PRACTICE, false, Game.SNOOKER)
+            pot(21); free.resolve(w)
+            assertTrue(w.balls[21].potted)
+            w.rack(Random(3), Game.SNOOKER)
+            val g = EightBall(Mode.PRACTICE, false, Game.SNOOKER).also { it.respotColours = true }
+            // the black goes in with reds on the table: back on its spot
+            pot(21); g.resolve(w)
+            assertFalse(w.balls[21].potted)
+            assertEquals(Table.spots[10], w.balls[21].x, 1e-4f)
+            assertEquals(Table.spots[11], w.balls[21].y, 1e-4f)
+            // a red stays down
+            pot(1); g.resolve(w)
+            assertTrue(w.balls[1].potted)
+            // with the reds gone, a colour stays down too
+            for (i in 2..15) { w.balls[i].potted = true; w.balls[i].pocket = 0 }
+            pot(16); g.resolve(w)
+            assertTrue(w.balls[16].potted)
+        } finally {
+            Table.use(false)
+        }
+    }
+
     /** A 9-ball table after the break with balls [on] still up and the shot given by [hit] and [down]. */
     private fun nineShot(on: List<Int>, hit: Int, down: List<Int>, scratch: Boolean = false, rail: Boolean = true): Pair<EightBall, World> {
         val g = EightBall(Mode.TWO_PLAYER, false, Game.NINE); g.breakShot = false; g.ballInHand = false

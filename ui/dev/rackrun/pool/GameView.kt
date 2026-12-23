@@ -111,6 +111,9 @@ class GameView(private val act: Activity) : View(act) {
 
         /** Whether [track] marks moved balls in an int (22 balls) rather than a short (16, saves before snooker). */
         var wide = true
+
+        /** Whether the track holds each moving ball's orientation as well (saves from 1.7.2 on). */
+        var turns = true
     }
 
     private val shots = ArrayList<Shot>()
@@ -740,6 +743,8 @@ class GameView(private val act: Activity) : View(act) {
     private fun qx(v: Float) = (((v + 0.3f) / (Table.W + 0.6f)).coerceIn(0f, 1f) * 65535f).roundToInt()
     private fun qy(v: Float) = (((v + 0.3f) / (Table.H + 0.6f)).coerceIn(0f, 1f) * 65535f).roundToInt()
     private fun qz(v: Float) = (v * 400f).roundToInt().coerceIn(0, 255)
+    private fun qq(v: Float) = ((v.coerceIn(-1f, 1f) + 1f) * 32767.5f).roundToInt()
+    private fun uq(v: Int) = v / 32767.5f - 1f
 
     /**
      * Plays the shot once out of sight and writes down, for each sixtieth of a second, the balls that
@@ -754,6 +759,8 @@ class GameView(private val act: Activity) : View(act) {
         val ly = IntArray(BALLS) { qy(w.balls[it].y) }
         val lz = IntArray(BALLS) { qz(w.balls[it].z) }
         val lp = IntArray(BALLS) { if (w.balls[it].potted) w.balls[it].pocket + 1 else 0 }
+        val q = FloatArray(4)
+        val lq = Array(BALLS) { k -> w.balls[k].quat(q); IntArray(4) { qq(q[it]) } }
         val o = DataOut()
         w.strike(sh.angle, sh.speed, sh.side, sh.top, sh.elev)
         var frame = 0
@@ -762,7 +769,9 @@ class GameView(private val act: Activity) : View(act) {
             for (k in 0 until BALLS) {
                 val b = w.balls[k]
                 val pk = if (b.potted) b.pocket + 1 else 0
-                if (qx(b.x) != lx[k] || qy(b.y) != ly[k] || qz(b.z) != lz[k] || pk != lp[k]) mask = mask or (1 shl k)
+                b.quat(q)
+                val turned = (0..3).any { qq(q[it]) != lq[k][it] }
+                if (qx(b.x) != lx[k] || qy(b.y) != ly[k] || qz(b.z) != lz[k] || pk != lp[k] || turned) mask = mask or (1 shl k)
             }
             o.writeInt(mask)
             for (k in 0 until BALLS) {
@@ -771,6 +780,9 @@ class GameView(private val act: Activity) : View(act) {
                 lx[k] = qx(b.x); ly[k] = qy(b.y); lz[k] = qz(b.z)
                 lp[k] = if (b.potted) b.pocket + 1 else 0
                 o.writeShort(lx[k]); o.writeShort(ly[k]); o.writeByte(lz[k]); o.writeByte(lp[k])
+                // the way it lies, so it turns in the replay exactly as it did: skidding, screwing back, spinning
+                b.quat(q)
+                for (j in 0..3) { lq[k][j] = qq(q[j]); o.writeShort(lq[k][j]) }
             }
             loudest.fill(0f)
             for (s in w.sounds) if (s.vol > loudest[s.type]) loudest[s.type] = s.vol
@@ -792,6 +804,7 @@ class GameView(private val act: Activity) : View(act) {
         val w = rpWorld
         w.time = shots[replay].before.time + rpFrames / 60f
         val wide = shots[replay].wide
+        val turns = shots[replay].turns
         val mask = if (wide) buf.int else buf.short.toInt() and 0xFFFF
         for (k in 0 until (if (wide) BALLS else 16)) {
             if (mask and (1 shl k) == 0) continue
@@ -800,8 +813,14 @@ class GameView(private val act: Activity) : View(act) {
             val ny = (buf.short.toInt() and 0xFFFF) / 65535f * (Table.H + 0.6f) - 0.3f
             val z = (buf.get().toInt() and 0xFF) / 400f
             val pk = (buf.get().toInt() and 0xFF) - 1
-            // on the cloth the ball turns as it rolls
-            if (!b.potted && z == 0f && b.z == 0f) b.rotate(-(ny - b.y) / Table.R, (nx - b.x) / Table.R, 0f)
+            if (turns) {
+                val qw = uq(buf.short.toInt() and 0xFFFF); val qx0 = uq(buf.short.toInt() and 0xFFFF)
+                val qy0 = uq(buf.short.toInt() and 0xFFFF); val qz0 = uq(buf.short.toInt() and 0xFFFF)
+                b.setQuat(qw, qx0, qy0, qz0)
+            } else if (!b.potted && z == 0f && b.z == 0f) {
+                // older saves have no orientation: on the cloth the ball turns as if it rolled
+                b.rotate(-(ny - b.y) / Table.R, (nx - b.x) / Table.R, 0f)
+            }
             b.x = nx; b.y = ny; b.z = z
             if (pk >= 0 && !b.potted) {
                 b.potted = true
@@ -927,8 +946,9 @@ class GameView(private val act: Activity) : View(act) {
         if (shots.isEmpty()) return false
         try {
             val o = DataOut()
+            val qs = FloatArray(4)
             run {
-                o.writeInt(3)
+                o.writeInt(4)
                 o.writeUTF(title)
                 o.writeInt(if (Table.snooker) 1 else 0)
                 o.writeInt(shots.size)
@@ -944,8 +964,11 @@ class GameView(private val act: Activity) : View(act) {
                         o.writeBoolean(b.potted)
                         o.writeInt(b.pocket)
                         o.writeFloat(b.potTime)
+                        b.quat(qs)
+                        for (v in qs) o.writeFloat(v)
                     }
-                    val tr = sh.track ?: buildTrack(sh).also { sh.track = it }
+                    // a shot opened from an older save is recorded afresh, with the way each ball lies
+                    val tr = (if (sh.turns) sh.track else null) ?: buildTrack(sh).also { sh.track = it; sh.turns = true }
                     o.writeInt(tr.size)
                     o.write(tr)
                 }
@@ -976,7 +999,7 @@ class GameView(private val act: Activity) : View(act) {
             try {
                 (files.read(dir, f) ?: continue).let { DataIn(it) }.let { i ->
                     val ver = i.readInt()
-                    if (ver !in 1..3) return@let
+                    if (ver !in 1..4) return@let
                     val title = i.readUTF()
                     if (ver >= 3) i.readInt()
                     val n = i.readInt()
@@ -1017,11 +1040,13 @@ class GameView(private val act: Activity) : View(act) {
                         b.potted = i.readBoolean()
                         b.pocket = i.readInt()
                         b.potTime = i.readFloat()
+                        if (ver >= 4) b.setQuat(i.readFloat(), i.readFloat(), i.readFloat(), i.readFloat())
                     }
                     val sh = Shot(w, v[0], v[1], v[2], v[3], v[4], who, CueConfig(name, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8]), v[5], v[6], v[7])
                     // saves from before paths were kept have none and are played by the physics
                     if (ver >= 2) sh.track = ByteArray(i.readInt()).also { i.readFully(it) }
                     sh.wide = ver >= 3
+                    sh.turns = ver >= 4
                     list += sh
                 }
             }
@@ -1187,6 +1212,7 @@ class GameView(private val act: Activity) : View(act) {
         rackSound(lag < 0 && (d == null || d.fullRack))
         game = (net?.call ?: tour?.call ?: matchCall).let { EightBall(m, it >= 1, kind, it == 2) }
         game.missRule = net?.missRule ?: store.missRule
+        game.respotColours = d?.key == "s-rack"
         drillShots = 0
         drillFouls = 0
         drillT = 0f
@@ -7712,15 +7738,18 @@ class GameView(private val act: Activity) : View(act) {
         val tr = min(2.5f * u, (t.height() - 3.4f * u) / 30f)
         val scale = tr / (sk.size / 2f - 1f)
         val cx = t.centerX()
-        for (k in tray.indices) {
-            val b = world.balls[tray[k]]
-            val age = world.time - b.potTime - POT_ANIM
+        // in a replay: only what was down at that point of the frame, from the replay's own table
+        val w = if (replay >= 0) rpWorld else world
+        val list = if (replay >= 0) (1 until BALLS).filter { w.balls[it].potted && w.balls[it].pocket != -2 }.sortedBy { w.balls[it].potTime } else tray
+        for (k in list.indices) {
+            val b = w.balls[list[k]]
+            val age = w.time - b.potTime - POT_ANIM
             if (age < 0f) continue
             val target = t.bottom - 1.7f * u - tr - k * 2f * tr
             val y = min(target, t.top + u + tr + age * 110f * u)
             sk.draw(c, b, cx, y, scale)
         }
-        if (tray.isEmpty()) {
+        if (list.isEmpty()) {
             txt(c, "POTTED", cx, t.bottom - 2.6f * u, 1.7f * u, Pal.DIM, Paint.Align.CENTER, maxW = t.width() - 0.8f * u)
         }
     }

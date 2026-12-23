@@ -36,6 +36,9 @@ class EightBall(val mode: Mode, val callPocket: Boolean, val game: Game = Game.E
     /** The highest ball in the rack. */
     val top = if (nine) 9 else if (snooker) 21 else 15
 
+    /** In practice: put snooker colours back on their spots while reds remain (the Full table drill). */
+    var respotColours = false
+
     /** Snooker: the points each player has, and the break the one at the table is on. */
     val scores = IntArray(2)
     var breakPts = 0
@@ -298,6 +301,8 @@ class EightBall(val mode: Mode, val callPocket: Boolean, val game: Game = Game.E
             breakShot = false
             ballInHand = true
             kitchen = false
+            // a full snooker table played as in a frame: a colour potted while reds are still up goes back on its spot
+            if (snooker && respotColours && redsLeft(world) > 0) for (b in pottedObj.filter { it >= 16 }.sortedDescending()) respotColour(world, b)
             val left = (1..top).count { !world.balls[it].potted }
             return Outcome(if (cuePotted) "Scratch" else null, false, null, -1, rerack = left == 0)
         }

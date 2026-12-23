@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.2
+
+- **Colours come back in Full table snooker practice.** A colour potted while reds are still on the
+  table goes back on its spot, as in a frame. The free table and the colours drills leave them down.
+- **The potted tray in a replay** shows only the balls down at that point of the replay, not every
+  ball potted since.
+- **Balls turn in a replay exactly as they did in the shot,** skidding, screwing back and spinning,
+  and each replay starts with the balls lying as they were. Replays saved before 1.7.2 still play.
+
 ## 1.7.1
 
 - **Support Moonrack.** A coffee cup beside the settings gear on the home screen, and a Support
